@@ -318,7 +318,7 @@ func compactJSONSummaryWithRun(fullJSON []byte, outputFile, runID, runFile strin
 }
 
 func atomicOutput(path string, data []byte) (err error) {
-	file, err := os.CreateTemp(filepath.Dir(path), ".agent-runner-output-*")
+	file, err := os.CreateTemp(filepath.Dir(path), ".omni-output-*")
 	if err != nil {
 		return fmt.Errorf("create output: %w", err)
 	}

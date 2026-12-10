@@ -1005,3 +1005,126 @@ func TestModelsSyncForceRejectsCustomFallbackProvider(t *testing.T) {
 		t.Fatalf("RoleFallbackProviders[critic] = %v, want [custom-prov]", got)
 	}
 }
+
+func writeFakeCLI(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	f, err := os.CreateTemp(dir, "."+name+"-tmp-*")
+	if err != nil {
+		t.Fatalf("CreateTemp(%s): %v", name, err)
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.WriteString("#!/bin/sh\n" + body + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatalf("WriteString(%s): %v", name, err)
+	}
+	if err := f.Chmod(0o755); err != nil {
+		_ = f.Close()
+		t.Fatalf("Chmod(%s): %v", name, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		t.Fatalf("Sync(%s): %v", name, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close(%s): %v", name, err)
+	}
+	dst := filepath.Join(dir, name)
+	if err := os.Rename(tmp, dst); err != nil {
+		t.Fatalf("Rename(%s): %v", name, err)
+	}
+	cleanup = false
+	return dst
+}
+
+func TestStatusCLIProbes(t *testing.T) {
+	dir := t.TempDir()
+	binDir := t.TempDir()
+	quotaPath := filepath.Join(dir, "quota.json")
+	modelsPath := filepath.Join(dir, "models.json")
+	probeMarker := filepath.Join(dir, "disabled-probed")
+
+	claudePath := writeFakeCLI(t, binDir, "claude", `echo "claude 2.1.0"`)
+	codexPath := writeFakeCLI(t, binDir, "codex", `echo "version check failed" >&2
+exit 1`)
+	// Disabled provider binary exists on PATH and records if it is ever invoked.
+	writeFakeCLI(t, binDir, "disabled-cli", `echo probed > "`+probeMarker+`"
+echo "disabled-cli 0.0.1"`)
+	// Note: "agy" is intentionally absent from binDir.
+
+	cfg := provider.DefaultModelConfig()
+	cfg.Providers = []string{"claude", "codex", "agy"}
+	cfg.DisabledProviders = []string{"disabled-cli"}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modelsPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", binDir)
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"status", "--models-file", modelsPath, "--quota-file", quotaPath}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("status exit = %d, want 0; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal status raw: %v\n%s", err, stdout.String())
+	}
+	for _, key := range []string{"models_file", "providers", "disabled_providers", "tiers", "clis"} {
+		if _, ok := raw[key]; !ok {
+			t.Fatalf("status JSON missing key %q: %s", key, stdout.String())
+		}
+	}
+
+	var report struct {
+		CLIs map[string]CLIStatus `json:"clis"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal status clis: %v", err)
+	}
+
+	gotClaude, ok := report.CLIs["claude"]
+	if !ok {
+		t.Fatalf("missing claude in clis: %+v", report.CLIs)
+	}
+	if !gotClaude.Available || gotClaude.Disabled || gotClaude.Path != claudePath || gotClaude.Version != "claude 2.1.0" || gotClaude.Hint != "" {
+		t.Fatalf("claude status = %+v, want available path=%q version=%q", gotClaude, claudePath, "claude 2.1.0")
+	}
+
+	gotCodex, ok := report.CLIs["codex"]
+	if !ok {
+		t.Fatalf("missing codex in clis: %+v", report.CLIs)
+	}
+	if !gotCodex.Available || gotCodex.Disabled || gotCodex.Path != codexPath || gotCodex.Version != "" || gotCodex.Hint != "" {
+		t.Fatalf("codex status = %+v, want available path=%q empty version", gotCodex, codexPath)
+	}
+
+	gotAGY, ok := report.CLIs["agy"]
+	if !ok {
+		t.Fatalf("missing agy in clis: %+v", report.CLIs)
+	}
+	if gotAGY.Available || gotAGY.Disabled || gotAGY.Path != "" || gotAGY.Version != "" || gotAGY.Hint == "" {
+		t.Fatalf("agy status = %+v, want unavailable with non-empty hint", gotAGY)
+	}
+
+	gotDisabled, ok := report.CLIs["disabled-cli"]
+	if !ok {
+		t.Fatalf("missing disabled-cli in clis: %+v", report.CLIs)
+	}
+	if gotDisabled.Available || !gotDisabled.Disabled || gotDisabled.Path != "" || gotDisabled.Version != "" || gotDisabled.Hint != "" {
+		t.Fatalf("disabled-cli status = %+v, want disabled=true available=false", gotDisabled)
+	}
+	if _, err := os.Stat(probeMarker); !os.IsNotExist(err) {
+		t.Fatalf("disabled provider binary was probed (marker %s exists, err=%v)", probeMarker, err)
+	}
+}

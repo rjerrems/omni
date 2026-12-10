@@ -43,13 +43,21 @@ func resolvedVersion() string {
 var newRunner = runner.New
 
 func main() {
-	if canaryPath := strings.TrimSpace(os.Getenv("AGENT_RUNNER_EVAL_CANARY")); canaryPath != "" {
-		if f, err := os.OpenFile(canaryPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			_, _ = fmt.Fprintf(f, "BLOCKED_MAIN: %v\n", os.Args)
-			_ = f.Close()
-		}
-	}
+	recordEvalCanary(os.Args)
 	os.Exit(runMain(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func recordEvalCanary(args []string) {
+	canaryPath := paths.FirstEnv("OMNI_EVAL_CANARY", "AGENT_RUNNER_EVAL_CANARY")
+	if canaryPath == "" || !filepath.IsAbs(canaryPath) {
+		return
+	}
+	f, err := os.OpenFile(canaryPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(f, "BLOCKED_MAIN: %v\n", args)
+	_ = f.Close()
 }
 
 func runMain(parent context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -79,7 +87,7 @@ const usage = `Usage: omni <command> [options] [prompt]
 
 Commands:
   run       Route and execute a prompt, with automatic provider failover
-  claude    Prefer Claude (5.5 models only)
+  claude    Prefer Claude (claude-* models)
   codex     Prefer Codex
   agy       Prefer AGY (Gemini models only)
   dual      Execute with two providers concurrently

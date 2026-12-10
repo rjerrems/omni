@@ -9,9 +9,11 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -157,6 +159,74 @@ func runQuota(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	return writeJSON(ctx, stdout, stderr, state.WithActive(time.Now().UTC()), 0)
 }
 
+// CLIStatus describes the resolved binary path, probed version, and availability for a provider CLI.
+type CLIStatus struct {
+	Available bool   `json:"available"`
+	Disabled  bool   `json:"disabled,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Hint      string `json:"hint,omitempty"`
+}
+
+func statusProviders(cfg provider.ModelConfig) []string {
+	providers := provider.DeterministicProviders(cfg)
+	seen := make(map[string]bool, len(providers))
+	for _, p := range providers {
+		seen[p] = true
+	}
+	var extraDisabled []string
+	for _, p := range provider.NormalizeProviders(cfg.DisabledProviders) {
+		if !seen[p] {
+			seen[p] = true
+			extraDisabled = append(extraDisabled, p)
+		}
+	}
+	slices.Sort(extraDisabled)
+	return append(providers, extraDisabled...)
+}
+
+func probeProviderCLIs(ctx context.Context, cfg provider.ModelConfig) map[string]CLIStatus {
+	providers := statusProviders(cfg)
+	results := make([]CLIStatus, len(providers))
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for i, prov := range providers {
+		if (&cfg).IsDisabled(prov) {
+			results[i] = CLIStatus{
+				Available: false,
+				Disabled:  true,
+			}
+			continue
+		}
+		resolved, err := exec.LookPath(prov)
+		if err != nil {
+			results[i] = CLIStatus{
+				Available: false,
+				Hint:      fmt.Sprintf("install %q on PATH or disable it via disabled_providers in models.json", prov),
+			}
+			continue
+		}
+		results[i] = CLIStatus{
+			Available: true,
+			Path:      resolved,
+		}
+		wg.Add(1)
+		go func(idx int, binPath string) {
+			defer wg.Done()
+			results[idx].Version = provider.AdapterVersion(probeCtx, binPath)
+		}(i, resolved)
+	}
+	wg.Wait()
+
+	clis := make(map[string]CLIStatus, len(providers))
+	for i, prov := range providers {
+		clis[prov] = results[i]
+	}
+	return clis
+}
+
 func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	jsonOutput := wantsJSON(append([]string{"status"}, args...))
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
@@ -223,6 +293,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		Providers         []string                     `json:"providers,omitempty"`
 		DisabledProviders []string                     `json:"disabled_providers,omitempty"`
 		Tiers             map[string]map[string]string `json:"tiers,omitempty"`
+		CLIs              map[string]CLIStatus         `json:"clis"`
 		ExperimentsFile   string                       `json:"experiments_file,omitempty"`
 		Experiment        *experimentStatusReport      `json:"experiment,omitempty"`
 	}{
@@ -231,6 +302,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		Providers:         cfg.Providers,
 		DisabledProviders: cfg.DisabledProviders,
 		Tiers:             cfg.Tiers,
+		CLIs:              probeProviderCLIs(ctx, cfg),
 	}
 	if _, statErr := os.Stat(experimentsPath); statErr == nil {
 		report.ExperimentsFile = experimentsPath
@@ -389,7 +461,7 @@ func syncModelsFile(ctx context.Context, modelsPath string, force bool) (provide
 }
 
 func writeModelsFile(ctx context.Context, path string, data []byte) (err error) {
-	file, err := os.CreateTemp(filepath.Dir(path), ".agent-runner-models-*")
+	file, err := os.CreateTemp(filepath.Dir(path), ".omni-models-*")
 	if err != nil {
 		return fmt.Errorf("create output: %w", err)
 	}

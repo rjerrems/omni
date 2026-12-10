@@ -35,6 +35,7 @@ func TestMain(m *testing.M) {
 		"OMNI_RUNS_DIR", "AGENT_RUNNER_RUNS_DIR",
 		"OMNI_TELEMETRY", "AGENT_RUNNER_TELEMETRY",
 		"OMNI_TELEMETRY_PATH", "OMNI_TELEMETRY_KEY_PATH", "TOKEN_LEDGER_EVENTS_PATH",
+		"OMNI_EVAL_CANARY", "AGENT_RUNNER_EVAL_CANARY",
 	} {
 		if err := os.Unsetenv(key); err != nil {
 			fmt.Fprintf(os.Stderr, "clear test environment variable %s: %v\n", key, err)
@@ -91,6 +92,14 @@ func TestHelp(t *testing.T) {
 			}
 			if tc.name == "root" && !strings.Contains(out.String(), "research  Web research with grounded primary discovery, surgical cross-family verification, and deterministic source resolution") {
 				t.Errorf("root help is missing the research description: %s", &out)
+			}
+			if tc.name == "root" {
+				if !strings.Contains(out.String(), "claude    Prefer Claude (claude-* models)") {
+					t.Errorf("root help missing generalized claude line: %s", &out)
+				}
+				if strings.Contains(out.String(), "5.5 models only") {
+					t.Errorf("root help still contains stale 5.5 restriction: %s", &out)
+				}
 			}
 		})
 	}
@@ -1244,4 +1253,96 @@ func TestNormalizeReviewResponseCancelledResetsPassToReject(t *testing.T) {
 	if resp.Verdict != "REJECT" {
 		t.Fatalf("Verdict = %q, want REJECT", resp.Verdict)
 	}
+}
+
+func TestRecordEvalCanary(t *testing.T) {
+	t.Run("OMNI_EVAL_CANARY takes precedence over AGENT_RUNNER_EVAL_CANARY", func(t *testing.T) {
+		dir := t.TempDir()
+		omniCanary := filepath.Join(dir, "omni-canary.log")
+		legacyCanary := filepath.Join(dir, "legacy-canary.log")
+		t.Setenv("OMNI_EVAL_CANARY", omniCanary)
+		t.Setenv("AGENT_RUNNER_EVAL_CANARY", legacyCanary)
+
+		recordEvalCanary([]string{"omni", "status"})
+
+		data, err := os.ReadFile(omniCanary)
+		if err != nil {
+			t.Fatalf("read omni canary: %v", err)
+		}
+		if got, want := string(data), "BLOCKED_MAIN: [omni status]\n"; got != want {
+			t.Fatalf("omni canary = %q, want %q", got, want)
+		}
+		if _, err := os.Stat(legacyCanary); !os.IsNotExist(err) {
+			t.Fatalf("legacy canary should not exist when OMNI_EVAL_CANARY is set, stat err = %v", err)
+		}
+	})
+
+	t.Run("AGENT_RUNNER_EVAL_CANARY fallback", func(t *testing.T) {
+		dir := t.TempDir()
+		legacyCanary := filepath.Join(dir, "legacy-canary.log")
+		t.Setenv("OMNI_EVAL_CANARY", "")
+		t.Setenv("AGENT_RUNNER_EVAL_CANARY", legacyCanary)
+
+		recordEvalCanary([]string{"omni", "run"})
+
+		data, err := os.ReadFile(legacyCanary)
+		if err != nil {
+			t.Fatalf("read legacy canary: %v", err)
+		}
+		if got, want := string(data), "BLOCKED_MAIN: [omni run]\n"; got != want {
+			t.Fatalf("legacy canary = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("relative path rejected without touching cwd", func(t *testing.T) {
+		cwd := t.TempDir()
+		t.Chdir(cwd)
+		for _, rel := range []string{"canary.log", "./canary.log", "sub/canary.log", "   "} {
+			t.Setenv("OMNI_EVAL_CANARY", rel)
+			t.Setenv("AGENT_RUNNER_EVAL_CANARY", "")
+			recordEvalCanary([]string{"omni", "run"})
+		}
+		entries, err := os.ReadDir(cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected empty cwd, found %d entries", len(entries))
+		}
+	})
+
+	t.Run("symlink refused by O_NOFOLLOW", func(t *testing.T) {
+		dir := t.TempDir()
+		existingTarget := filepath.Join(dir, "existing-target.log")
+		if err := os.WriteFile(existingTarget, []byte("keep\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		existingLink := filepath.Join(dir, "existing-link.log")
+		if err := os.Symlink(existingTarget, existingLink); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OMNI_EVAL_CANARY", existingLink)
+		t.Setenv("AGENT_RUNNER_EVAL_CANARY", "")
+		recordEvalCanary([]string{"omni", "run"})
+
+		got, err := os.ReadFile(existingTarget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "keep\n" {
+			t.Fatalf("existing symlink target modified: %q", string(got))
+		}
+
+		danglingTarget := filepath.Join(dir, "dangling-target.log")
+		danglingLink := filepath.Join(dir, "dangling-link.log")
+		if err := os.Symlink(danglingTarget, danglingLink); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OMNI_EVAL_CANARY", danglingLink)
+		recordEvalCanary([]string{"omni", "run"})
+
+		if _, err := os.Stat(danglingTarget); !os.IsNotExist(err) {
+			t.Fatalf("dangling symlink target was created, stat err = %v", err)
+		}
+	})
 }
