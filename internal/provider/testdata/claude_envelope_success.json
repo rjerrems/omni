@@ -1,0 +1,26 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 1842,
+  "num_turns": 1,
+  "result": "Implemented the requested change and verified all unit tests pass.",
+  "session_id": "sess-claude-contract-001",
+  "total_cost_usd": 0.0185,
+  "usage": {
+    "input_tokens": 1200,
+    "cache_creation_input_tokens": 300,
+    "cache_read_input_tokens": 800,
+    "output_tokens": 450,
+    "total_tokens": 2750
+  },
+  "modelUsage": {
+    "claude-sonnet-4-6-20250514": {
+      "inputTokens": 1200,
+      "outputTokens": 450,
+      "cacheReadInputTokens": 800,
+      "cacheCreationInputTokens": 300,
+      "costUSD": 0.0185
+    }
+  }
+}

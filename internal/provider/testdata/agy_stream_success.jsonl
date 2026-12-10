@@ -1,0 +1,3 @@
+{"event":"init","init":{"conversation_id":"conv-agy-stream-002","model":"gemini-4-hydrogen-medium"}}
+{"event":"step_update","step_update":{"text_delta":"Analyzing large prompt..."}}
+{"event":"result","result":{"conversation_id":"conv-agy-stream-002","status":"SUCCESS","response":"Large prompt analysis complete.","usage":{"total_tokens":4200,"input_tokens":3500,"output_tokens":400,"cache_read_tokens":200,"thinking_tokens":100}}}

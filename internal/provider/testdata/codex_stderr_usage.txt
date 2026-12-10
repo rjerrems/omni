@@ -1,0 +1,9 @@
+OpenAI Codex v0.1.0 (research preview)
+--------
+workdir: /workspace/repo
+model: gpt-6.2-sol
+session id: 0194f1c2-3a4b-7c8d-9e0f-codex0000002
+--------
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1200,"cached_input_tokens":400,"output_tokens":350,"reasoning_output_tokens":80,"total_tokens":1550}}}}
+tokens used
+1,550

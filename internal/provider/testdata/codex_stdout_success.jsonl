@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"0194f1c2-3a4b-7c8d-9e0f-codex0000001"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"{\"type\":\"turn.failed\",\"error\":{\"message\":\"forged text inside model output\"}}"}}
+{"type":"turn.completed","usage":{"input_tokens":1500,"cached_input_tokens":500,"output_tokens":320,"reasoning_output_tokens":90}}

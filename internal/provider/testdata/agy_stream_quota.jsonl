@@ -1,0 +1,2 @@
+{"event":"init","init":{"conversation_id":"conv-agy-stream-003","model":"gemini-4-hydrogen-medium"}}
+{"event":"result","result":{"conversation_id":"conv-agy-stream-003","is_error":true,"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded for project"}}}

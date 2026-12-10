@@ -1,0 +1,12 @@
+{
+  "type": "result",
+  "subtype": "error_during_execution",
+  "is_error": true,
+  "duration_ms": 412,
+  "num_turns": 1,
+  "result": "You've hit your limit · resets 2pm (UTC)",
+  "session_id": "sess-claude-quota-002",
+  "errors": [
+    "usage limit reached"
+  ]
+}

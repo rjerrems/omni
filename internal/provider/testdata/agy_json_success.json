@@ -1,0 +1,12 @@
+{
+  "conversation_id": "conv-agy-contract-001",
+  "status": "SUCCESS",
+  "response": "Reviewed the diff and found no actionable issues.",
+  "usage": {
+    "total_tokens": 310,
+    "input_tokens": 120,
+    "output_tokens": 90,
+    "cache_read_tokens": 60,
+    "thinking_tokens": 40
+  }
+}
