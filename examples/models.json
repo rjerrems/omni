@@ -1,0 +1,13 @@
+{
+  "disabled_providers": [
+    "agy"
+  ],
+  "pairing_preference": {
+    "claude": [
+      "codex"
+    ],
+    "codex": [
+      "claude"
+    ]
+  }
+}

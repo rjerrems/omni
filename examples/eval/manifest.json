@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "go-http-server-timeouts",
+      "track": "T5",
+      "description": "Verify standard library net/http.Server timeout configuration options and cancellation behavior.",
+      "prompt": "Summarize the Go standard library net/http.Server timeout fields (ReadHeaderTimeout, ReadTimeout, WriteTimeout, IdleTimeout) and explain when each timer starts and what happens on expiration. Cite official Go documentation URLs.",
+      "checklist": [
+        {
+          "id": "mentions-read-header-timeout",
+          "description": "Covers ReadHeaderTimeout for mitigating slow header reads.",
+          "must_match": [
+            "ReadHeaderTimeout"
+          ]
+        },
+        {
+          "id": "mentions-idle-timeout",
+          "description": "Covers IdleTimeout for keep-alive connections.",
+          "must_match": [
+            "IdleTimeout"
+          ]
+        },
+        {
+          "id": "mentions-read-write-timeouts",
+          "description": "Covers ReadTimeout and WriteTimeout behavior.",
+          "must_match": [
+            "ReadTimeout",
+            "WriteTimeout"
+          ]
+        }
+      ],
+      "tier": "balanced",
+      "timeout_seconds": 120
+    }
+  ]
+}

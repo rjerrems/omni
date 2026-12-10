@@ -22,30 +22,28 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check gofmt
+      - name: Check tracked-file path hygiene
         run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted files:"
-            echo "$unformatted"
+          set +e
+          matches="$(git grep -nE '/opt/ai-tools|/home/workstation-user|workstation-env' -- . ':(exclude).github/workflows/ci.yml')"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "Found hardcoded host-specific paths in tracked files:"
+            echo "$matches"
             exit 1
+          elif [ "$rc" -ne 1 ]; then
+            echo "git grep failed with exit code $rc"
+            exit "$rc"
           fi
 
-      - name: Check workstation path hygiene
-        run: |
-          if grep -rnE '/opt/ai-tools|/home/workstation-user|workstation-env\.sh' \
-            --include='*.go' --include='*.md' --include='Makefile' . ; then
-            echo "Found hardcoded workstation-specific paths"
-            exit 1
-          fi
-
-      - name: Vet and test with race detector
-        run: |
-          go vet ./...
-          go test -race -count=1 ./...
+      - name: Format, vet, and test
+        run: make check
 
       - name: Cross-compile Linux and macOS
         run: |
+          GOOS=linux go build ./...
+          GOOS=darwin go build ./...
           GOOS=linux GOARCH=amd64 go build ./...
           GOOS=linux GOARCH=arm64 go build ./...
           GOOS=darwin GOARCH=arm64 go build ./...

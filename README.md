@@ -51,13 +51,15 @@ omni models status
 omni route --role builder --tier balanced -p "add unit tests for parser"
 ```
 
-If you only use a subset of providers (for example, `claude` and `codex` without `agy`), disable the unused ones in `<StateDir>/models.json`:
+If you only use a subset of providers (for example, `claude` and `codex` without `agy`), disable the unused ones in `<StateDir>/models.json` via `disabled_providers`:
 
 ```json
 {
   "disabled_providers": ["agy"]
 }
 ```
+
+Ready-to-copy starter configurations are provided in [`examples/models.json`](examples/models.json) (2-family `claude` + `codex` setup with `agy` disabled) and [`examples/models-single-provider.json`](examples/models-single-provider.json) (single-provider setup). Copy either file to `~/.config/omni/models.json` (or your `OMNI_HOME`) to customize active providers without editing Go code. `omni status` reports resolved CLI paths, `--version` slugs, and missing-CLI hints under `clis`, while skipping probes for `disabled_providers`.
 
 ### 4. Run Your First Workflow
 
@@ -73,6 +75,8 @@ omni refine -C /path/to/repo \
   --verify "gofmt -w ./pkg && go vet ./pkg/... && go test -race ./pkg/..." \
   --format report -p "Implement rate limiter backoff with table-driven tests."
 ```
+
+**Codex `--speed` default:** When `--speed` is omitted, the `codex` adapter defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.2-astra`. Pass `--speed standard` to override with `service_tier="default"` (see [docs/reference.md](docs/reference.md#speed-tiers--model-validation) for per-model support).
 
 ## Agent Plugin (`/omni`)
 

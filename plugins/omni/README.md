@@ -8,7 +8,8 @@ Check live flags anytime with `omni <command> --help`.
 
 - `plugin.json` — Plugin manifest (`name: "omni"`).
 - `rules/AGENTS.md` — Concise opt-in orchestration policy (triggers on `/omni` or explicit multi-model orchestration requests).
-- `skills/omni/SKILL.md` — Agent execution manual, guardrails (`G1–G9`), recipes, traps, flags, exit/worktree table, and result badges.
+- `skills/omni/SKILL.md` — Concise agent execution manual, guardrails (`G1–G9`), core flags, exit/worktree invariants, and result badges.
+- `skills/omni/references/recipes-and-verify.md` — Subcommand invocation recipes, multi-slice `refine` + `review` workflows, Go `--verify` patterns, and operational traps.
 - `skills/omni/references/routing-and-failover.md` — Full technical reference (model config, classifier, scoring weights, failover, 6-class cooldowns, locks/rollback, experiments, and admin/parsing contracts).
 
 ## Installation & Verification
@@ -21,7 +22,7 @@ Check live flags anytime with `omni <command> --help`.
 3. **Offline CLI configuration & routing readiness** *(verifies local config and routing policy only — does not invoke live provider CLIs)*:
    ```sh
    omni version
-   omni status
+   omni status          # reports quota, models, disabled_providers, and clis probes (path/version/hint)
    omni models status
    omni experiment status
    omni route --role builder --tier balanced -p "smoke check"

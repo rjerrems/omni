@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report a bug in omni, omni-eval, or the companion plugin.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please redact any sensitive paths, prompts, or tokens before submitting.
+        For security vulnerabilities, please report privately via GitHub Security Advisories (see `SECURITY.md`).
+  - type: input
+    id: omni-version
+    attributes:
+      label: omni version
+      description: Output of `omni version` (or commit SHA if built from source).
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: os-go-version
+    attributes:
+      label: OS and Go version
+      description: Operating system, architecture, and `go version` output.
+      placeholder: Linux amd64 / Go 1.24.0
+    validations:
+      required: true
+  - type: checkboxes
+    id: providers
+    attributes:
+      label: Provider CLI(s) involved
+      options:
+        - label: claude
+        - label: codex
+        - label: agy
+        - label: None / offline command (e.g. status, models, runs)
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact command, flags, and minimal reproducer if applicable.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: status-output
+    attributes:
+      label: Redacted `omni status --json` output
+      description: Optional. Paste `omni status --json` output with any private paths or identifiers redacted.
+      render: json

@@ -1,20 +1,20 @@
 # Omni Routing, CLI Contract & Failover Reference
 
-Authoritative source reference for `omni`: model configuration, default provider policies, classification, scoring, failover, cooldown durations, workspace/env guards, durable experiments, and full admin/parsing behavior.
+Authoritative source reference for `omni`: model configuration, default provider policies, classification, scoring, failover, cooldown durations, workspace/env guards, durable experiments, and full admin/parsing behavior. For invocation recipes, `--verify` tips, and operational traps, see [recipes-and-verify.md](recipes-and-verify.md).
 
 ---
 
 ## 1. Providers & Model Config (`models.json`)
 
 `omni` routes across three provider families (resolved from `PATH` as `claude`, `codex`, and `agy`):
-- **Claude (`claude`)**: `claude-opus-5-5` (`opus`), `claude-sonnet-5-5` (`sonnet`), `claude-haiku-5-5` (`haiku`)
-- **OpenAI Codex (`codex`)**: `gpt-6.2-astra` (`astra`), `gpt-6.2-sol` (`sol`), `gpt-6.1-terra` (`terra` explicit alias), `gpt-6-luna` (`luna`)
-- **Antigravity Gemini (`agy`)**: `gemini-4-hydrogen-*` (`hydrogen*`), `gemini-4-neon-*` (`neon*`)
+- **Claude (`claude`)**: built-in default `claude-sonnet-5-5`, aliases `sonnet`/`opus`/`haiku`, and `allowed_prefixes: ["claude-"]` (any valid `claude-*` model identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`).
+- **OpenAI Codex (`codex`)**: built-in default `gpt-6.2-sol`, aliases `astra`/`sol`/`terra`/`luna`, and `allowed_prefixes: ["gpt-", "o3", "o4"]`. When `--speed` is omitted, Codex defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.2-astra` (`--speed standard` sends `service_tier="default"`; `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `ultrafast`).
+- **Antigravity Gemini (`agy`)**: built-in default `gemini-4-hydrogen-medium`, aliases `hydrogen*`/`neon*`, and `allowed_prefixes: ["gemini-4-hydrogen-", "gemini-4-neon-"]`.
 
 Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_tiers`, `role_fallback_providers`, and role allowlists live in `<StateDir>/models.json` (default `<UserConfigDir>/omni/models.json`, or `~/.gemini/config/agent-runner/models.json` if that legacy directory exists; overridable via `--models-file`, `OMNI_MODELS_FILE`, `AGENT_RUNNER_MODELS_FILE`, or resolved sibling to `--quota-file`).
 - `omni models status`: inspect active live configuration (authoritative over built-in defaults).
 - `omni models sync [--force]`: plain `models sync` validates `models.json` and atomically writes only minimal overrides differing from built-in defaults (`{}` if none; prints effective merged config to stdout) so future default updates take effect; `--force` resets `providers`, `roles`, `tiers`, and `provider_models` to built-in defaults while preserving **`disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, and `role_fallback_providers`** (`Flock`-serialized). Does not touch `experiments.json`.
-- `omni status`: enriched JSON showing active quota state, configured/disabled providers, tiers, resolved `models_file`, `experiments_file`, and active `experiment` progress.
+- `omni status`: always-JSON output showing active quota state, configured/disabled providers, `clis` binary probes (`available`, `disabled`, `path`, `version`, `hint`), tiers, resolved `models_file`, `experiments_file`, and active `experiment` progress.
 
 ---
 

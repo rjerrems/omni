@@ -34,7 +34,7 @@ omni <command> [options] [prompt]
 - `dual` — Execute with two providers concurrently (read-only) or serially (write), with optional `--synthesize`.
 - `route` — Show task classification and ranked candidates (`--role`, `--author`).
 - `quota` — Show or reset persistent quota state (`status|reset`).
-- `status` — Show active quota state, model configuration, and experiment status.
+- `status` — Always-JSON report of active quota state, model configuration, `clis` binary/version probes, and experiment status (`--json` controls error formatting only). Each provider entry under `clis` reports `available` (`bool`), `disabled` (`bool`, when listed in `disabled_providers`, skipping probe execution), `path` (resolved via `exec.LookPath`), `version` (bounded 2s `--version` slug), and `hint` (install/remediation guidance when unavailable; missing CLIs do not cause a non-zero exit).
 - `models` — Show or sync active model configuration (`status|sync`).
 - `runs` — List or inspect saved execution runs (`list|show`).
 - `experiment` — Manage durable `refine`-only A/B experiments (`status|start|stop`).
@@ -59,9 +59,36 @@ omni <command> [options] [prompt]
 
 ## Routing, Effort & Quota
 
-- **Models:** `omni models status` reads `models.json`. `omni models sync` writes only minimal overrides differing from built-in defaults (`{}` when none). `omni models sync --force` resets `providers`, `roles`, `tiers`, and `provider_models` while preserving `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, and `role_fallback_providers`.
+- **Models & `disabled_providers`:** `omni models status` reads `models.json`. `disabled_providers` excludes named providers from all tiers, roles, routing, and `omni status` CLI probing—allowing 1-provider or 2-family setups without editing Go code (see [`examples/models.json`](../examples/models.json) for a 2-family config and [`examples/models-single-provider.json`](../examples/models-single-provider.json) for a 1-provider config). `omni models sync` writes only minimal overrides differing from built-in defaults (`{}` when none). `omni models sync --force` resets `providers`, `roles`, `tiers`, and `provider_models` while preserving `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, and `role_fallback_providers`.
 - **Tier-aware effort & `refine` escalation:** Default effort follows `--tier` (`fast` → `low`, `balanced` → `medium`, `deep` → `high`). In `refine`, `balanced` Builder starts at `medium` on Round 0 `build`, Round 0 `self_repair`, and Round 1 `remediate` (`fast` starts at `low`), escalating to `high` on Round 2+ `remediate` and remediation `self_repair` (`deep` starts at `high`).
 - **Workspace locking:** `refine` and writable Git `run`/`dual` acquire an exclusive per-repo `Flock` (`LOCK_EX`) across the full lifecycle including rollback; `review` and read-only Git `dual --git-diff` acquire a shared lock (`LOCK_SH`).
+
+## Speed Tiers & Model Validation
+
+- **`--speed` (`standard`, `fast`, `ultrafast`):**
+  - **Codex (`internal/provider/codex.go`):** When `--speed` is omitted (`""`), Codex automatically sets `-c service_tier="ultrafast"` for `gpt-6.2-sol` and `gpt-6.2-astra`. Passing `--speed standard` overrides this with `-c service_tier="default"`. Models `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `--speed ultrafast` with a contract error (exit `2`). `--speed fast` passes `-c service_tier="fast"`.
+  - **Claude & AGY:** Accept omitted or `--speed standard`; `--speed fast` and `--speed ultrafast` return a contract error (exit `2`).
+- **Claude `claude-*` prefix validation (`internal/provider/models.go`, `claude.go`):** Built-in defaults configure Claude with `default_model: "claude-sonnet-5-5"`, shorthand aliases (`sonnet`, `opus`, `haiku`), and `allowed_prefixes: ["claude-"]` (instead of an exact allowlist). Any valid `claude-*` identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`; error messages are derived from the active allowlist (e.g., `only claude-* models are allowed`). `approvedUsageModel` audits `modelUsage` keys against the active allowlist/prefixes, stripping one optional trailing `-YYYYMMDD` date suffix.
+
+## CLI Adapter Contracts & Tested Upstream Behavior
+
+Omni shells out to installed provider CLIs resolved on `PATH`. Live upstream CLI binaries vary by user installation and are not bundled with `omni`; run `omni status` to inspect resolved paths and live `--version` slugs for your environment. The `internal/provider` offline contract test suite validates adapter argument construction, output parsing, usage accounting, and error classification against recorded synthetic stdout/stderr fixtures:
+
+- **Claude (`claude`, `internal/provider/claude.go`):**
+  - **Command:** `claude -p --output-format json --model <model> --disable-slash-commands --setting-sources "" --no-session-persistence --strict-mcp-config` plus `--effort` (when set), sandbox/tool flags (`--permission-prompts none`, `--permission-mode plan|acceptEdits`, `--tools` / `--allowedTools`, or `--dangerously-skip-permissions` for `danger-full-access`), and `--json-schema <raw>` (when `<= 64 KiB`; larger schemas are appended to the stdin prompt). Prompt is sent on stdin.
+  - **Output contract:** Single JSON object on stdout decoded via `decodeEnvelope` (`result`/`response`, `session_id`/`conversation_id`, `is_error`, `error`, `errors`, `total_cost_usd`, `structured_output`, `usage`, `modelUsage`). Requires non-empty `modelUsage` entries passing `approvedUsageModel`.
+  - **Env scrubbing:** Always strips `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_*`, and `CLAUDE_CODE_SUBAGENT_MODEL`. When `OMNI_CLAUDE_SUBSCRIPTION_ONLY=1` (or `AGENT_RUNNER_CLAUDE_SUBSCRIPTION_ONLY=1`), also strips Bedrock/Vertex/Foundry variables, `ANTHROPIC_BASE_URL`, and `ANTHROPIC_AUTH_TOKEN`.
+- **OpenAI Codex (`codex`, `internal/provider/codex.go`):**
+  - **Command:** `codex exec --ephemeral --skip-git-repo-check --ignore-user-config --ignore-rules --json --color never -o <temp_response_file> --model <model>`, plus `-C <abs_dir>`, `-c web_search="..."`, `-c service_tier="..."`, `-c model_reasoning_effort="..."` (`max` maps to `xhigh`), `--sandbox <policy>`, `--output-schema <path>`, `--disable <feature>` flags in `NoFileTools` mode, and trailing `-` stdin sentinel. Prompt is sent on stdin.
+  - **Output contract:** JSONL lifecycle events on stdout (`thread.started`, `turn.completed`, `turn.failed`, `error` — item events are ignored so generated text cannot forge metadata) paired with final response text read from the `-o` response file. If stdout contains no JSONL lifecycle events, falls back to `ParseCodexStderr` (`session id:` / `tokens used`) and `ParseCodexTokenUsage` (`token_count` JSONL on stderr).
+- **Antigravity Gemini (`agy`, `internal/provider/agy.go`):**
+  - **Command:** `agy --output-format <json|stream-json> --model <model>`, adding `--input-format stream-json` when `len(prompt) > 64 KiB` (to stay below Linux single-argv limits), `--effort` (when the canonical model lacks an effort suffix), sandbox/permission flags (`--mode plan --sandbox` and `--settings` for `NoFileTools`; `--disable-slash-commands --sandbox --mode auto` for `workspace-write`; `--disable-slash-commands --dangerously-skip-permissions` for `danger-full-access`), `--json-schema <path>`, and `-p <prompt>` (or `-p ""` when streaming). Rejects `--web-search disabled`.
+  - **Output contract:** Single JSON object (`decodeEnvelope`) for prompts `<= 64 KiB`; `stream-json` sends `{"event":"user","message":{"content":[{"type":"text","text":...}]}}` on stdin and extracts the last `{"event":"result","result":...}` envelope on stdout for `decodeEnvelope`.
+
+## Environment Variables & Eval Canary
+
+- **Primary & legacy state variables:** `OMNI_HOME` (`AGENT_RUNNER_HOME`), `OMNI_MODELS_FILE` (`AGENT_RUNNER_MODELS_FILE`), `OMNI_EXPERIMENTS_FILE` (`AGENT_RUNNER_EXPERIMENTS_FILE`), `OMNI_RUNS_DIR` (`AGENT_RUNNER_RUNS_DIR`), `OMNI_LOCK_DIR`, `OMNI_EXPERIMENT`, `OMNI_TELEMETRY` (`AGENT_RUNNER_TELEMETRY`), `OMNI_TELEMETRY_PATH`, `OMNI_TELEMETRY_KEY_PATH`, `OMNI_CLAUDE_SUBSCRIPTION_ONLY` (`AGENT_RUNNER_CLAUDE_SUBSCRIPTION_ONLY`), `OMNI_CALLER`, `TOKEN_LEDGER_EVENTS_PATH`, and `TOKEN_LEDGER_DISABLE`.
+- **`OMNI_EVAL_CANARY` (fallback `AGENT_RUNNER_EVAL_CANARY`):** Opt-in eval-harness invocation canary path, disabled by default. Used by `omni-eval` (`vs-native` mode) to append telemetry/canary lines (`BLOCKED_MAIN: ...`) when `omni` is invoked, allowing the harness to detect unintended nested `omni` calls. Only **absolute paths** (`filepath.IsAbs`) are accepted (relative paths are ignored), and the file is opened with `O_WRONLY|O_CREATE|O_APPEND|O_NOFOLLOW` (`0600`) so symlink targets are refused.
 
 ## Exit Codes & JSON Envelopes
 
