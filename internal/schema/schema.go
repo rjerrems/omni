@@ -182,7 +182,7 @@ func (s *Schema) WriteTemp(ctx context.Context) (string, error) {
 	if s == nil || s.root == nil {
 		return "", fmt.Errorf("schema is not initialized")
 	}
-	f, err := os.CreateTemp("", "agent-runner-schema-*.json")
+	f, err := os.CreateTemp("", "omni-schema-*.json")
 	if err != nil {
 		return "", err
 	}

@@ -124,8 +124,8 @@ func DefaultModelConfig() ModelConfig {
 				},
 			},
 			"claude": {
-				DefaultModel:  "claude-sonnet-5-5",
-				AllowedModels: []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"},
+				DefaultModel:    "claude-sonnet-5-5",
+				AllowedPrefixes: []string{"claude-"},
 				Aliases: map[string]string{
 					"sonnet":            "claude-sonnet-5-5",
 					"sonnet-5.5":        "claude-sonnet-5-5",

@@ -24,11 +24,11 @@ func ClaudeModel(model string) (string, error) {
 // ResolveClaudeModelWithConfig resolves and validates a Claude model against cfg
 // (or ActiveModelConfig() when cfg is nil).
 func ResolveClaudeModelWithConfig(cfg *ModelConfig, model string) (string, error) {
-	resolved, _, ok := cfg.ResolveProviderModel("claude", model, "claude-sonnet-5-5")
+	resolved, pm, ok := cfg.ResolveProviderModel("claude", model, "claude-sonnet-5-5")
 	if ok {
 		return resolved, nil
 	}
-	return "", fmt.Errorf("unsupported claude model %q: only sonnet, opus, and haiku 5.5 are allowed", model)
+	return "", fmt.Errorf("unsupported claude model %q: %s", model, formatAllowlist(pm))
 }
 
 func claudeModelWithConfig(cfg *ModelConfig, model string) (string, error) {

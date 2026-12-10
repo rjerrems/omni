@@ -374,6 +374,7 @@ func (a NativeAGYArm) Run(ctx context.Context, task Task, wsDir string) ArmResul
 	}
 
 	envMap := map[string]string{
+		"OMNI_EVAL_CANARY":         evalCanary,
 		"AGENT_RUNNER_EVAL_CANARY": evalCanary,
 		"TOKEN_LEDGER_DISABLE":     "1",
 	}

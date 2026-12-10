@@ -483,6 +483,7 @@ func TestExcludedProvidersSkipModelValidation(t *testing.T) {
 	// inherited balanced tier models (claude-sonnet-5-5, gemini-4-hydrogen-low) unchanged.
 	cfg := provider.DefaultModelConfig()
 	claudePM := cfg.ProviderModels["claude"]
+	claudePM.AllowedPrefixes = []string{}
 	claudePM.AllowedModels = []string{"claude-haiku-5-5"}
 	cfg.ProviderModels["claude"] = claudePM
 

@@ -268,7 +268,7 @@ func (c Codex) Execute(ctx context.Context, req Request) (result Result) {
 	if req.NoFileTools && req.Sandbox != "" && req.Sandbox != "read-only" {
 		return contract(fmt.Sprintf("codex NoFileTools requires a read-only sandbox, got %q", req.Sandbox))
 	}
-	f, err := os.CreateTemp("", "agent-runner-response-*.txt")
+	f, err := os.CreateTemp("", "omni-response-*.txt")
 	if err != nil {
 		return fail(Result{}, quota.TransientExecError, err)
 	}

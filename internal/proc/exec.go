@@ -70,20 +70,52 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 	if grace <= 0 {
 		grace = 250 * time.Millisecond
 	}
-	cmd := exec.Command(spec.Path, spec.Args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env, cmd.Dir = spec.Env, spec.Dir
-	if !spec.NullStdin {
-		cmd.Stdin = bytes.NewBufferString(spec.Stdin)
+	const maxStartAttempts = 5
+	newCommand := func() (*exec.Cmd, *headTailBuffer, *headTailBuffer) {
+		c := exec.Command(spec.Path, spec.Args...)
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		c.Env, c.Dir = spec.Env, spec.Dir
+		if !spec.NullStdin {
+			c.Stdin = bytes.NewBufferString(spec.Stdin)
+		}
+		var outBuf, errBuf headTailBuffer
+		outBuf.limit = spec.OutputLimit
+		errBuf.limit = spec.OutputLimit
+		c.Stdout, c.Stderr = &outBuf, &errBuf
+		// Bound Wait when descendants inherit stdout/stderr after their parent exits.
+		c.WaitDelay = grace
+		return c, &outBuf, &errBuf
 	}
-	stdout, stderr := headTailBuffer{limit: spec.OutputLimit}, headTailBuffer{limit: spec.OutputLimit}
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	// Bound Wait when descendants inherit stdout/stderr after their parent exits.
-	cmd.WaitDelay = grace
-	if err := cmd.Start(); err != nil {
-		result.ReturnCode = 127
-		result.Duration = time.Since(start)
-		return result, fmt.Errorf("start %s: %w", spec.Path, err)
+	var (
+		cmd    *exec.Cmd
+		stdout *headTailBuffer
+		stderr *headTailBuffer
+	)
+	for attempt := 0; attempt < maxStartAttempts; attempt++ {
+		cmd, stdout, stderr = newCommand()
+		startErr := cmd.Start()
+		if startErr == nil {
+			break
+		}
+		if !errors.Is(startErr, syscall.ETXTBSY) || attempt == maxStartAttempts-1 {
+			result.ReturnCode = 127
+			result.Duration = time.Since(start)
+			return result, fmt.Errorf("start %s: %w", spec.Path, startErr)
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			result.ReturnCode = CancellationCode(ctx)
+			result.Duration = time.Since(start)
+			return result, context.Cause(ctx)
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			result.ReturnCode = CancellationCode(ctx)
+			result.Duration = time.Since(start)
+			return result, context.Cause(ctx)
+		}
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()

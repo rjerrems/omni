@@ -81,19 +81,61 @@ func TestMergeChildEnvStripsOmniExperiment(t *testing.T) {
 
 func TestClaudeModelAllowlist(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		valid bool
+		name      string
+		wantModel string
+		valid     bool
 	}{
-		{"sonnet", true}, {"opus", true}, {"haiku", true}, {"sonnet-5.5", true}, {"opus-5-5", true}, {"claude-haiku-5-5", true}, {"claude-sonnet-5-5", true}, {"claude-opus-5-5", true},
-		{"fable", false}, {"claude-fable-5-5", false}, {"claude-sonnet-4-5", false}, {"sonnet-4.5", false}, {"claude-opus-6", false}, {"claude-sonnet-5-5-injected", false},
+		{"", "claude-sonnet-5-5", true},
+		{"sonnet", "claude-sonnet-5-5", true},
+		{"opus", "claude-opus-5-5", true},
+		{"haiku", "claude-haiku-5-5", true},
+		{"sonnet-5.5", "claude-sonnet-5-5", true},
+		{"opus-5-5", "claude-opus-5-5", true},
+		{"claude-haiku-5-5", "claude-haiku-5-5", true},
+		{"claude-sonnet-5-5", "claude-sonnet-5-5", true},
+		{"claude-opus-5-5", "claude-opus-5-5", true},
+		{"claude-sonnet-4-6", "claude-sonnet-4-6", true},
+		{"claude-sonnet-4-5", "claude-sonnet-4-5", true},
+		{"claude-opus-6", "claude-opus-6", true},
+		{"fable", "", false},
+		{"sonnet-4.5", "", false},
+		{"gpt-6.2-sol", "", false},
+		{"claude-", "", false},
+		{"claude-bad/model", "", false},
+		{"claude-bad model", "", false},
+		{"claude-sonnet-5-5-", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model, err := ClaudeModel(tc.name)
-			if (err == nil) != tc.valid || tc.valid && !strings.HasSuffix(model, "-5-5") {
-				t.Errorf("ClaudeModel(%q) = %q, %v", tc.name, model, err)
+			if (err == nil) != tc.valid {
+				t.Fatalf("ClaudeModel(%q) = %q, %v; valid=%v", tc.name, model, err, tc.valid)
+			}
+			if tc.valid && model != tc.wantModel {
+				t.Errorf("ClaudeModel(%q) = %q, want %q", tc.name, model, tc.wantModel)
+			}
+			if !tc.valid && !strings.Contains(err.Error(), "only claude-* models are allowed") {
+				t.Errorf("ClaudeModel(%q) error = %q, want config-derived claude-* allowlist message", tc.name, err)
 			}
 		})
 	}
+
+	t.Run("narrowed AllowedModels override rejects unlisted claude models", func(t *testing.T) {
+		cfg := DefaultModelConfig()
+		claudePM := cfg.ProviderModels["claude"]
+		claudePM.AllowedPrefixes = []string{}
+		claudePM.AllowedModels = []string{"claude-sonnet-5-5"}
+		cfg.ProviderModels["claude"] = claudePM
+
+		if model, err := ResolveClaudeModelWithConfig(&cfg, "claude-sonnet-5-5"); err != nil || model != "claude-sonnet-5-5" {
+			t.Fatalf("ResolveClaudeModelWithConfig(claude-sonnet-5-5) = %q, %v; want claude-sonnet-5-5", model, err)
+		}
+		for _, disallowed := range []string{"claude-sonnet-4-6", "claude-opus-5-5"} {
+			model, err := ResolveClaudeModelWithConfig(&cfg, disallowed)
+			if err == nil || !strings.Contains(err.Error(), "only claude-sonnet-5-5 models are allowed") {
+				t.Errorf("ResolveClaudeModelWithConfig(%q) = %q, %v; want narrowed allowlist error", disallowed, model, err)
+			}
+		}
+	})
 }
 
 func TestClaudeEnvironmentScrubbing(t *testing.T) {
@@ -180,24 +222,36 @@ func TestClaudeExecuteWithConfiguredBackendAndNoHome(t *testing.T) {
 }
 
 func TestClaudeModelUsageAudit(t *testing.T) {
+	narrowed := DefaultModelConfig()
+	claudePM := narrowed.ProviderModels["claude"]
+	claudePM.AllowedPrefixes = []string{}
+	claudePM.AllowedModels = []string{"claude-sonnet-5-5"}
+	narrowed.ProviderModels["claude"] = claudePM
+
 	for _, tc := range []struct {
 		name, json string
+		cfg        *ModelConfig
 		class      quota.ErrorClass
+		wantTokens int
 	}{
-		{"approved", `{"result":"ok","modelUsage":{"claude-sonnet-5-5":{"inputTokens":10,"outputTokens":2}}}`, ""},
-		{"fable", `{"result":"ok","modelUsage":{"fable":{"inputTokens":1}}}`, quota.AdapterError},
-		{"old", `{"result":"ok","modelUsage":{"claude-opus-4-6":{}}}`, quota.AdapterError},
-		{"missing audit", `{"result":"ok"}`, quota.AdapterError},
-		{"quota", `{"is_error":true,"result":"quota exhausted resets 2pm"}`, quota.QuotaExhausted},
+		{"approved", `{"result":"ok","modelUsage":{"claude-sonnet-5-5":{"inputTokens":10,"outputTokens":2}}}`, nil, "", 12},
+		{"approved prefix", `{"result":"ok","modelUsage":{"claude-sonnet-4-6":{"inputTokens":2,"outputTokens":1}}}`, nil, "", 3},
+		{"fable", `{"result":"ok","modelUsage":{"fable":{"inputTokens":1}}}`, nil, quota.AdapterError, 0},
+		{"non-claude", `{"result":"ok","modelUsage":{"gpt-6.2-sol":{"inputTokens":1}}}`, nil, quota.AdapterError, 0},
+		{"unsafe suffix", `{"result":"ok","modelUsage":{"claude-bad/model":{"inputTokens":1}}}`, nil, quota.AdapterError, 0},
+		{"alias rejected", `{"result":"ok","modelUsage":{"sonnet":{"inputTokens":1}}}`, nil, quota.AdapterError, 0},
+		{"narrowed rejects unlisted", `{"result":"ok","modelUsage":{"claude-opus-4-6":{}}}`, &narrowed, quota.AdapterError, 0},
+		{"missing audit", `{"result":"ok"}`, nil, quota.AdapterError, 0},
+		{"quota", `{"is_error":true,"result":"quota exhausted resets 2pm"}`, nil, quota.QuotaExhausted, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			command := fakeCommand(t, "cat >/dev/null\nprintf '%s' '"+tc.json+"'\n")
-			result := (Claude{Command: command}).Execute(context.Background(), Request{Prompt: "hello", Model: "sonnet"})
+			result := (Claude{Command: command, Config: tc.cfg}).Execute(context.Background(), Request{Prompt: "hello", Model: "sonnet"})
 			if (result.Error != nil && result.Error.Class != tc.class) || (result.Error == nil && tc.class != "") {
 				t.Fatalf("result %+v", result)
 			}
-			if tc.name == "approved" && result.TokensUsed != 12 {
-				t.Fatalf("tokens %d", result.TokensUsed)
+			if tc.wantTokens != 0 && result.TokensUsed != tc.wantTokens {
+				t.Fatalf("tokens %d, want %d", result.TokensUsed, tc.wantTokens)
 			}
 		})
 	}
@@ -525,30 +579,63 @@ func TestClaudeReadOnlyWebSearch(t *testing.T) {
 
 func TestClaudeModelUsageDatedSuffix(t *testing.T) {
 	env := []string{"PATH=/usr/bin:/bin", "CLAUDE_CODE_OAUTH_TOKEN=tok"}
-	for _, tc := range []struct {
-		used   string
-		accept bool
-	}{
-		{"claude-sonnet-5-5", true},
-		{"claude-sonnet-5-5-20261101", true},
-		{"claude-opus-4-1-20261101", false},
-		{"claude-sonnet-4-5-20261101", false},
-		{"claude-sonnet-5-5-2026110", false},
-		{"claude-sonnet-5-5-202611011", false},
-		{"claude-sonnet-5-5-2026110a", false},
-		{"claude-sonnet-5-5-20261101-20261102", false},
-	} {
-		t.Run(tc.used, func(t *testing.T) {
-			usage := `{"` + tc.used + `":{"inputTokens":1,"outputTokens":1}}`
-			got, _, _ := runClaudeRaw(t, Request{}, usage, env)
-			if accepted := got.Error == nil; accepted != tc.accept {
-				t.Fatalf("accepted = %v (err %v), want %v", accepted, got.Error, tc.accept)
-			}
-			if _, ok := got.ModelUsage[tc.used]; ok != tc.accept {
-				t.Fatalf("ModelUsage %v presence of %q = %v, want %v", got.ModelUsage, tc.used, ok, tc.accept)
-			}
-		})
+	narrowed := DefaultModelConfig()
+	claudePM := narrowed.ProviderModels["claude"]
+	claudePM.AllowedPrefixes = []string{}
+	claudePM.AllowedModels = []string{"claude-sonnet-5-5"}
+	narrowed.ProviderModels["claude"] = claudePM
+
+	runWithCfg := func(t *testing.T, cfg *ModelConfig, used string, accept bool) {
+		t.Helper()
+		usage := `{"` + used + `":{"inputTokens":1,"outputTokens":1}}`
+		dir := t.TempDir()
+		argsFile, envFile := filepath.Join(dir, "args.txt"), filepath.Join(dir, "env.txt")
+		command := fakeCommand(t, fmt.Sprintf("printf '%%s\\n' \"$@\" > %s\nenv > %s\ncat >/dev/null\nprintf '%%s' '%s'\n",
+			argsFile, envFile, `{"result":"{}","modelUsage":`+usage+`}`))
+		command.Env = env
+		got := (Claude{Command: command, Config: cfg}).Execute(context.Background(), Request{Model: "sonnet", Prompt: "test"})
+		if accepted := got.Error == nil; accepted != accept {
+			t.Fatalf("accepted = %v (err %v), want %v", accepted, got.Error, accept)
+		}
+		if _, ok := got.ModelUsage[used]; ok != accept {
+			t.Fatalf("ModelUsage %v presence of %q = %v, want %v", got.ModelUsage, used, ok, accept)
+		}
 	}
+
+	t.Run("narrowed exact allowlist", func(t *testing.T) {
+		for _, tc := range []struct {
+			used   string
+			accept bool
+		}{
+			{"claude-sonnet-5-5", true},
+			{"claude-sonnet-5-5-20261101", true},
+			{"claude-opus-4-1-20261101", false},
+			{"claude-sonnet-4-5-20261101", false},
+			{"claude-sonnet-5-5-2026110", false},
+			{"claude-sonnet-5-5-202611011", false},
+			{"claude-sonnet-5-5-2026110a", false},
+			{"claude-sonnet-5-5-20261101-20261102", false},
+		} {
+			t.Run(tc.used, func(t *testing.T) {
+				runWithCfg(t, &narrowed, tc.used, tc.accept)
+			})
+		}
+	})
+
+	t.Run("default prefix allowlist", func(t *testing.T) {
+		for _, tc := range []struct {
+			used   string
+			accept bool
+		}{
+			{"claude-sonnet-4-6-20261101", true},
+			{"gpt-6.2-sol-20261101", false},
+			{"claude-bad/model-20261101", false},
+		} {
+			t.Run(tc.used, func(t *testing.T) {
+				runWithCfg(t, nil, tc.used, tc.accept)
+			})
+		}
+	})
 }
 
 func TestClaudeJSONSchemaArg(t *testing.T) {
@@ -1125,6 +1212,7 @@ func TestNarrowedAllowlistRejectsInheritedAliasesAndDefaults(t *testing.T) {
 	t.Run("ClaudeModel validates resolved aliases and default model", func(t *testing.T) {
 		cfg := DefaultModelConfig()
 		claudePM := cfg.ProviderModels["claude"]
+		claudePM.AllowedPrefixes = []string{}
 		claudePM.AllowedModels = []string{"claude-haiku-5-5"}
 		// Leave DefaultModel ("claude-sonnet-5-5") and inherited aliases ("sonnet", "opus", "haiku") intact.
 		cfg.ProviderModels["claude"] = claudePM

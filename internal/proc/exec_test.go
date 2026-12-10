@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -320,5 +321,40 @@ func TestHeadTailBufferChunkingEquivalence(t *testing.T) {
 				t.Fatalf("1-byte chunks: got %q, want %q", got, baseline)
 			}
 		})
+	}
+}
+
+func TestParallelWriteAndRunNoETXTBSY(t *testing.T) {
+	dir := t.TempDir()
+	const workers = 12
+	const iters = 15
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*iters)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				script := filepath.Join(dir, fmt.Sprintf("script-%d-%d.sh", worker, i))
+				if err := os.WriteFile(script, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+					errs <- fmt.Errorf("worker %d iter %d write: %w", worker, i, err)
+					return
+				}
+				res, err := Run(context.Background(), Spec{Path: script})
+				if err != nil {
+					errs <- fmt.Errorf("worker %d iter %d run: %w", worker, i, err)
+					return
+				}
+				if res.ReturnCode != 0 || strings.TrimSpace(res.Stdout) != "ok" {
+					errs <- fmt.Errorf("worker %d iter %d unexpected result: %+v", worker, i, res)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }

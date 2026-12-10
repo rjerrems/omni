@@ -1204,6 +1204,9 @@ func TestNativeAGYArmAgentRunnerModuleCanary(t *testing.T) {
 	}
 	t.Setenv("OMNI_RUNS_DIR", sentinelRunsDir)
 	t.Setenv("AGENT_RUNNER_RUNS_DIR", sentinelRunsDir)
+	outerEvalCanary := filepath.Join(tmp, "outer-eval-canary.log")
+	t.Setenv("OMNI_EVAL_CANARY", outerEvalCanary)
+	t.Setenv("AGENT_RUNNER_EVAL_CANARY", outerEvalCanary)
 
 	cliBin := filepath.Join(tmp, "omni-real")
 	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", cliBin, "github.com/rjerrems/omni/cmd/omni")
@@ -1218,6 +1221,12 @@ if [ -n "$RECORD_RUNS_DIR_FILE" ]; then
 fi
 if [ -n "$RECORD_OMNI_RUNS_DIR_FILE" ]; then
   printf '%s' "$OMNI_RUNS_DIR" > "$RECORD_OMNI_RUNS_DIR_FILE"
+fi
+if [ -n "$RECORD_EVAL_CANARY_FILE" ]; then
+  printf '%s' "$AGENT_RUNNER_EVAL_CANARY" > "$RECORD_EVAL_CANARY_FILE"
+fi
+if [ -n "$RECORD_OMNI_EVAL_CANARY_FILE" ]; then
+  printf '%s' "$OMNI_EVAL_CANARY" > "$RECORD_OMNI_EVAL_CANARY_FILE"
 fi
 if [ -n "$TRIGGER_SHIM_LEAK" ]; then
   agent-runner --version >/dev/null 2>&1 || true
@@ -1287,7 +1296,14 @@ printf '{"result":"done","usage":{"total_tokens":100}}\n'
 		t.Run(tc.name, func(t *testing.T) {
 			runsDirFile := filepath.Join(tmp, "runs-dir-"+strconv.Itoa(idx)+".txt")
 			omniRunsDirFile := filepath.Join(tmp, "omni-runs-dir-"+strconv.Itoa(idx)+".txt")
-			env := append([]string{"RECORD_RUNS_DIR_FILE=" + runsDirFile, "RECORD_OMNI_RUNS_DIR_FILE=" + omniRunsDirFile}, tc.env...)
+			evalCanaryFile := filepath.Join(tmp, "eval-canary-"+strconv.Itoa(idx)+".txt")
+			omniEvalCanaryFile := filepath.Join(tmp, "omni-eval-canary-"+strconv.Itoa(idx)+".txt")
+			env := append([]string{
+				"RECORD_RUNS_DIR_FILE=" + runsDirFile,
+				"RECORD_OMNI_RUNS_DIR_FILE=" + omniRunsDirFile,
+				"RECORD_EVAL_CANARY_FILE=" + evalCanaryFile,
+				"RECORD_OMNI_EVAL_CANARY_FILE=" + omniEvalCanaryFile,
+			}, tc.env...)
 			arm := NativeAGYArm{Spec: ArmSpec{
 				Name:   "native-agy",
 				Kind:   "native-agy",
@@ -1303,6 +1319,20 @@ printf '{"result":"done","usage":{"total_tokens":100}}\n'
 			}
 			if tc.wantDetail != "" && !strings.Contains(res.NativeLeakDetail, tc.wantDetail) {
 				t.Fatalf("NativeLeakDetail = %q, want substring %q", res.NativeLeakDetail, tc.wantDetail)
+			}
+			gotEvalCanary, err := os.ReadFile(evalCanaryFile)
+			if err != nil {
+				t.Fatalf("read recorded AGENT_RUNNER_EVAL_CANARY: %v", err)
+			}
+			gotOmniEvalCanary, err := os.ReadFile(omniEvalCanaryFile)
+			if err != nil {
+				t.Fatalf("read recorded OMNI_EVAL_CANARY: %v", err)
+			}
+			if len(gotEvalCanary) == 0 || string(gotEvalCanary) == outerEvalCanary || string(gotOmniEvalCanary) != string(gotEvalCanary) {
+				t.Fatalf("eval canaries = (legacy=%q, omni=%q), want equal non-empty isolated path != %q", string(gotEvalCanary), string(gotOmniEvalCanary), outerEvalCanary)
+			}
+			if _, err := os.Stat(outerEvalCanary); !os.IsNotExist(err) {
+				t.Fatalf("outer eval canary %q was touched (err=%v)", outerEvalCanary, err)
 			}
 			gotRunsDir, err := os.ReadFile(runsDirFile)
 			if err != nil {

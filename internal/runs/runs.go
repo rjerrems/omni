@@ -1,4 +1,4 @@
-// Package runs persists and formats agent-runner execution records.
+// Package runs persists and formats omni execution records.
 package runs
 
 import (

@@ -400,11 +400,18 @@ func TestRefineBuilderEffortTierDefaults(t *testing.T) {
 }
 
 func TestRefineCriticModel(t *testing.T) {
+	narrowedClaude := provider.DefaultModelConfig()
+	claudePM := narrowedClaude.ProviderModels["claude"]
+	claudePM.AllowedPrefixes = []string{}
+	claudePM.AllowedModels = []string{"claude-opus-5-5"}
+	narrowedClaude.ProviderModels["claude"] = claudePM
+
 	for _, tc := range []struct {
 		name         string
 		builder      string
 		builderModel string
 		criticModel  string
+		cfg          *provider.ModelConfig
 		wantFamily   string
 		wantModel    string
 		wantCode     int
@@ -420,16 +427,17 @@ func TestRefineCriticModel(t *testing.T) {
 		{name: "historical Flash rejected", criticModel: "flash-high", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "historical Gemini rejected", criticModel: "gemini-4-argon-high", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "Claude alias", builder: "codex", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-5"},
+		{name: "Claude prefix model", builder: "codex", criticModel: "claude-sonnet-4-5", wantFamily: "claude", wantModel: "claude-sonnet-4-5"},
 		{name: "same family", builder: "claude", criticModel: "opus", wantCode: 2, wantError: "orthogonal provider family"},
 		{name: "same blocked family", builder: "claude", criticModel: "opus", blockBuilder: true, wantCode: 2, wantError: "orthogonal provider family"},
 		{name: "inferred builder", builderModel: "gpt-6.1-sol", criticModel: "gpt-6-astra", wantCode: 2, wantError: "orthogonal provider family"},
 		{name: "automatic builder", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-5"},
 		{name: "unknown model", builder: "claude", criticModel: "unknown", wantCode: 2, wantError: "unknown provider or model"},
-		{name: "unsupported model", builder: "codex", criticModel: "claude-sonnet-4-5", wantCode: 2},
+		{name: "unsupported model", builder: "codex", criticModel: "claude-sonnet-4-5", cfg: &narrowedClaude, wantCode: 2, wantError: "unsupported claude model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			builds, critiques := 0, 0
-			r := &Runner{Providers: make(map[string]Executor)}
+			r := &Runner{Providers: make(map[string]Executor), Config: tc.cfg}
 			if tc.blockBuilder {
 				r.Store = &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
 				if err := r.Store.Record(context.Background(), tc.builder, "*", quota.QuotaExhausted, "", time.Now()); err != nil {

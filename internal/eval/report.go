@@ -29,7 +29,7 @@ func RenderMarkdown(res SuiteResult) string {
 	b.WriteString("# Omni Eval scorecard\n\n")
 	fmt.Fprintf(&b, "- Mode: %s\n- Arms: %s\n- Manifest: %s\n- Tasks: %d\n- Repeats: %d\n",
 		markdownText(res.Mode), markdownText(strings.Join(res.Arms, ", ")), markdownText(res.ManifestPath), res.TaskCount, res.Repeats)
-	b.WriteString("\nBenchmarks agent-runner engine directly, not host SKILL.md routing.\n")
+	b.WriteString("\nBenchmarks the omni engine directly, not host SKILL.md routing.\n")
 
 	b.WriteString("\n## Arm summary\n\n")
 	b.WriteString("| Arm | Pass/Total (excl. infra) | Defect Escapes | Invariant Violations | Infra Errors | p50 Wall Time (s) | Total Tokens | Est. $/Pass |\n")
