@@ -1,0 +1,21 @@
+{
+ "type":"object", "additionalProperties":false,
+ "required":["verdict","summary","findings","inspected_scope","unverified_areas"],
+ "properties":{
+  "verdict":{"type":"string","enum":["approve","revise"]},
+  "summary":{"type":"string","minLength":1},
+  "findings":{"type":"array","items":{
+   "type":"object","additionalProperties":false,
+   "required":["id","severity","category","file","line","title","trigger","remediation"],
+   "properties":{
+    "id":{"type":"string","minLength":1,"description":"Unique identifier for this finding."},
+    "severity":{"type":"string","enum":["critical","high","medium","low","nit"],"description":"Critical/high covers serious impact or broken core requirements. Medium covers concrete defects or missing required tests on realistic inputs. Low/nit covers defensive edge cases, minor polish, or style."},
+    "category":{"type":"string","enum":["correctness","concurrency","security","resource_leak","style","test_gap"]},
+    "file":{"type":"string","description":"Workspace-relative file path (never absolute or containing ..)."},"line":{"type":"integer","minimum":0},
+    "title":{"type":"string","minLength":1},"trigger":{"type":"string","minLength":1},"remediation":{"type":"string","minLength":1}
+   }
+  }},
+  "inspected_scope":{"type":"array","items":{"type":"string"}},
+  "unverified_areas":{"type":"array","items":{"type":"string"}}
+ }
+}

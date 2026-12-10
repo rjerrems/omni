@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Check workstation path hygiene
+        run: |
+          if grep -rnE '/opt/ai-tools|/home/workstation-user|workstation-env\.sh' \
+            --include='*.go' --include='*.md' --include='Makefile' . ; then
+            echo "Found hardcoded workstation-specific paths"
+            exit 1
+          fi
+
+      - name: Vet and test with race detector
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Cross-compile Linux and macOS
+        run: |
+          GOOS=linux GOARCH=amd64 go build ./...
+          GOOS=linux GOARCH=arm64 go build ./...
+          GOOS=darwin GOARCH=arm64 go build ./...
+          GOOS=darwin GOARCH=amd64 go build ./...

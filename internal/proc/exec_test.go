@@ -1,0 +1,324 @@
+package proc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+func TestStdinLiteral(t *testing.T) {
+	prompt := strings.Repeat("$(touch /should-never-exist) `exit` ' \"\n", 10000)
+	result, err := Run(context.Background(), Spec{Path: "/bin/cat", Stdin: prompt})
+	if err != nil || result.ReturnCode != 0 || result.Stdout != prompt {
+		t.Fatalf("stdin roundtrip failed: %v, code %d", err, result.ReturnCode)
+	}
+}
+
+func TestCancellationCleansProcessGroup(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	done := make(chan Result, 1)
+	go func() {
+		result, runErr := Run(ctx, Spec{Path: "/bin/sh", Args: []string{"-c", `trap '' TERM; sh -c 'trap "" TERM; while :; do sleep 1; done' & echo $! > "$1"; wait`, "sh", pidFile}, Grace: 30 * time.Millisecond})
+		if !errors.Is(runErr, ErrInterrupt) {
+			t.Errorf("Run error = %v, want interrupt", runErr)
+		}
+		done <- result
+	}()
+	pid := awaitPID(t, pidFile)
+	cancel(ErrInterrupt)
+	select {
+	case result := <-done:
+		if result.ReturnCode != 130 {
+			t.Fatalf("code = %d", result.ReturnCode)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancellation hung")
+	}
+	assertDead(t, pid)
+}
+
+func TestNormalExitCleansPipeHoldingDescendants(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+	}{{"successful parent", 0}, {"failed parent", 7}} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := fmt.Sprintf(`sh -c 'trap "" TERM; sleep 60' & echo $!; exit %d`, tc.code)
+			result, err := Run(context.Background(), Spec{Path: "/bin/sh", Args: []string{"-c", script}, Grace: 30 * time.Millisecond})
+			if (err != nil) != (tc.code != 0) || result.ReturnCode != tc.code {
+				t.Fatalf("result = %+v, error = %v", result, err)
+			}
+			pid, parseErr := strconv.Atoi(strings.TrimSpace(result.Stdout))
+			if parseErr != nil {
+				t.Fatal(parseErr)
+			}
+			assertDead(t, pid)
+		})
+	}
+}
+
+func TestCancellationCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  int
+	}{{"interrupt", ErrInterrupt, 130}, {"terminate", ErrTerminate, 143}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			cancel(tc.cause)
+			result, err := Run(ctx, Spec{Path: "/bin/true"})
+			if !errors.Is(err, tc.cause) || result.ReturnCode != tc.want {
+				t.Fatalf("got %+v, %v", result, err)
+			}
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	result, err := Run(ctx, Spec{Path: "/bin/sleep", Args: []string{"60"}, Grace: 20 * time.Millisecond})
+	if !errors.Is(err, context.DeadlineExceeded) || result.ReturnCode != 124 {
+		t.Fatalf("timeout: %+v, %v", result, err)
+	}
+}
+
+func TestMissingBinary(t *testing.T) {
+	result, err := Run(context.Background(), Spec{Path: "/nonexistent/agent-runner-test"})
+	if err == nil || result.ReturnCode != 127 {
+		t.Fatalf("got %+v, %v", result, err)
+	}
+}
+
+func awaitPID(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			t.Fatal(readErr)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err == nil {
+			return pid
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("child did not start")
+	return 0
+}
+
+func assertDead(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
+		}
+		if runtime.GOOS == "linux" {
+			data, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+			if errors.Is(readErr, os.ErrNotExist) || errors.Is(readErr, syscall.ESRCH) {
+				return
+			}
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			// Container PID 1 may leave an already-killed orphan as a zombie.
+			if strings.Contains(string(data), ") Z ") {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("descendant %d is still running", pid)
+}
+
+func TestHeadTailBuffer(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		limit     int
+		chunks    []string
+		wantExact string
+		wantHead  string
+		wantTail  string
+		wantMark  bool
+	}{
+		{
+			name:      "unbounded",
+			limit:     0,
+			chunks:    []string{"hello ", "world"},
+			wantExact: "hello world",
+		},
+		{
+			name:      "within limit",
+			limit:     20,
+			chunks:    []string{"hello ", "world"},
+			wantExact: "hello world",
+		},
+		{
+			name:     "head and tail with marker",
+			limit:    200,
+			chunks:   []string{"HEAD:", strings.Repeat("a", 150), strings.Repeat("b", 150), ":TAIL"},
+			wantHead: "HEAD:",
+			wantTail: ":TAIL",
+			wantMark: true,
+		},
+		{
+			name:     "single oversized write preserves head and tail",
+			limit:    200,
+			chunks:   []string{"HEAD:" + strings.Repeat("a", 150) + strings.Repeat("b", 150) + ":TAIL"},
+			wantHead: "HEAD:",
+			wantTail: ":TAIL",
+			wantMark: true,
+		},
+		{
+			name:     "small limit where marker does not fit",
+			limit:    10,
+			chunks:   []string{"0123456789abcdef"},
+			wantMark: false,
+		},
+		{
+			name:     "small limit two-byte utf8 runes",
+			limit:    9,
+			chunks:   []string{strings.Repeat("é", 10)},
+			wantMark: false,
+		},
+		{
+			name:     "small limit three-byte utf8 runes",
+			limit:    7,
+			chunks:   []string{strings.Repeat("€", 10)},
+			wantMark: false,
+		},
+		{
+			name:     "small limit four-byte utf8 runes",
+			limit:    9,
+			chunks:   []string{strings.Repeat("🚀", 10)},
+			wantMark: false,
+		},
+		{
+			name:     "tiny limit one byte with multibyte rune",
+			limit:    1,
+			chunks:   []string{"é"},
+			wantMark: false,
+		},
+		{
+			name:     "utf8 boundary preserved",
+			limit:    100,
+			chunks:   []string{strings.Repeat("é", 40), strings.Repeat("x", 100), strings.Repeat("é", 40)},
+			wantHead: "é",
+			wantTail: "é",
+			wantMark: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf headTailBuffer
+			buf.limit = tc.limit
+			for _, c := range tc.chunks {
+				n, err := buf.Write([]byte(c))
+				if err != nil || n != len(c) {
+					t.Fatalf("Write(%q) = (%d, %v)", c, n, err)
+				}
+			}
+			got := buf.String()
+			if tc.wantExact != "" {
+				if got != tc.wantExact {
+					t.Fatalf("got %q, want %q", got, tc.wantExact)
+				}
+				return
+			}
+			if tc.limit > 0 && len(got) > tc.limit {
+				t.Fatalf("len(got) = %d > limit %d", len(got), tc.limit)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("output is not valid UTF-8: %q", got)
+			}
+			if tc.wantMark && !strings.Contains(got, "...[truncated ") {
+				t.Fatalf("expected truncation marker in %q", got)
+			}
+			if !tc.wantMark && strings.Contains(got, "...[truncated ") {
+				t.Fatalf("unexpected truncation marker in %q", got)
+			}
+			if tc.wantHead != "" && !strings.HasPrefix(got, tc.wantHead) {
+				t.Fatalf("got %q, want prefix %q", got, tc.wantHead)
+			}
+			if tc.wantTail != "" && !strings.HasSuffix(got, tc.wantTail) {
+				t.Fatalf("got %q, want suffix %q", got, tc.wantTail)
+			}
+		})
+	}
+}
+
+func TestHeadTailBufferChunkingEquivalence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		input  string
+		splits []int
+	}{
+		{
+			name:   "ascii limit 200",
+			limit:  200,
+			input:  "HEAD:" + strings.Repeat("a", 150) + strings.Repeat("b", 150) + ":TAIL",
+			splits: []int{5, 50, 100, 199},
+		},
+		{
+			name:   "two-byte utf8 limit 9",
+			limit:  9,
+			input:  strings.Repeat("é", 10),
+			splits: []int{1, 2, 3, 5, 9},
+		},
+		{
+			name:   "three-byte utf8 limit 11",
+			limit:  11,
+			input:  strings.Repeat("€", 10),
+			splits: []int{1, 2, 4, 8},
+		},
+		{
+			name:   "four-byte utf8 limit 13",
+			limit:  13,
+			input:  strings.Repeat("🚀", 10),
+			splits: []int{1, 3, 4, 7},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runWithChunks := func(chunks []string) string {
+				buf := headTailBuffer{limit: tc.limit}
+				for _, c := range chunks {
+					if _, err := buf.Write([]byte(c)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got := buf.String()
+				if len(got) > tc.limit {
+					t.Fatalf("len(got) = %d > limit %d", len(got), tc.limit)
+				}
+				if !utf8.ValidString(got) {
+					t.Fatalf("invalid UTF-8: %q", got)
+				}
+				return got
+			}
+			baseline := runWithChunks([]string{tc.input})
+			for _, split := range tc.splits {
+				got := runWithChunks([]string{tc.input[:split], tc.input[split:]})
+				if got != baseline {
+					t.Fatalf("split %d: got %q, want %q", split, got, baseline)
+				}
+			}
+			var byteChunks []string
+			for i := 0; i < len(tc.input); i++ {
+				byteChunks = append(byteChunks, tc.input[i:i+1])
+			}
+			if got := runWithChunks(byteChunks); got != baseline {
+				t.Fatalf("1-byte chunks: got %q, want %q", got, baseline)
+			}
+		})
+	}
+}

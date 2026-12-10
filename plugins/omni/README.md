@@ -1,0 +1,59 @@
+# Omni Plugin (`/omni`)
+
+Quota-aware multi-model orchestrator plugin powered by the `omni` CLI (`github.com/rjerrems/omni`).
+
+Check live flags anytime with `omni <command> --help`.
+
+## Directory Layout
+
+- `plugin.json` — Plugin manifest (`name: "omni"`).
+- `rules/AGENTS.md` — Concise opt-in orchestration policy (triggers on `/omni` or explicit multi-model orchestration requests).
+- `skills/omni/SKILL.md` — Agent execution manual, guardrails (`G1–G9`), recipes, traps, flags, exit/worktree table, and result badges.
+- `skills/omni/references/routing-and-failover.md` — Full technical reference (model config, classifier, scoring weights, failover, 6-class cooldowns, locks/rollback, experiments, and admin/parsing contracts).
+
+## Installation & Verification
+
+1. **Install the `omni` binary on your `PATH`**:
+   ```sh
+   go install github.com/rjerrems/omni/cmd/omni@latest
+   ```
+2. **Install this plugin directory** into your agent harness's plugin directory (e.g., `~/.gemini/config/plugins/omni` for Antigravity).
+3. **Offline CLI configuration & routing readiness** *(verifies local config and routing policy only — does not invoke live provider CLIs)*:
+   ```sh
+   omni version
+   omni status
+   omni models status
+   omni experiment status
+   omni route --role builder --tier balanced -p "smoke check"
+   omni route --role research --tier balanced -w live -p "smoke check"
+   ```
+
+## Opting Into Always-On Orchestration
+
+By default, `rules/AGENTS.md` activates Omni only when the user invokes `/omni` or explicitly requests multi-model orchestration. If you want Omni to handle all development work automatically (with opt-out), add this snippet to your global agent rules:
+
+```markdown
+Route development work (implementation, bug fixes, refactoring, review, and multi-model comparison) through `omni` by default unless I opt out. Read `skills/omni/SKILL.md` before the first orchestration call.
+```
+
+## State Layout & Environment Variables
+
+Default state directory: `<UserConfigDir>/omni/` (or `~/.gemini/config/agent-runner/` if that legacy directory already exists; override with `OMNI_HOME`):
+- `models.json` — Model IDs, aliases, tiers, `disabled_providers`, `routing_priors`, `pairing_preference`, role allowlists.
+- `quota.json` — Active cooldown circuits and prompt-cache prefix affinities.
+- `experiments.json` & `experiments/` — Durable `refine`-only A/B config and outcome ledgers.
+- `runs/` — Best-effort persisted run envelopes (capped at 50 global records).
+- `telemetry/v1/events.jsonl` — Default local structured telemetry log (never transmitted externally).
+
+| Variable | Purpose |
+|---|---|
+| `OMNI_HOME` | Override state directory root (`AGENT_RUNNER_HOME` also supported) |
+| `OMNI_MODELS_FILE` | Override `models.json` path (`AGENT_RUNNER_MODELS_FILE` also supported) |
+| `OMNI_EXPERIMENTS_FILE` | Override `experiments.json` path (`AGENT_RUNNER_EXPERIMENTS_FILE` also supported) |
+| `OMNI_RUNS_DIR` | Override persisted `runs/` dir (`off` / `none` disables persistence; `AGENT_RUNNER_RUNS_DIR` also supported) |
+| `OMNI_LOCK_DIR` | Override per-repo `Flock` directory |
+| `OMNI_EXPERIMENT` | Override active experiment (`off` / `none` / `disabled` opts out) |
+| `OMNI_CALLER` | Outer harness label recorded in telemetry |
+| `OMNI_TELEMETRY` | Set to `off` / `none` / `false` / `0` to disable local telemetry and key creation |
+| `OMNI_TELEMETRY_PATH` / `OMNI_TELEMETRY_KEY_PATH` | Override telemetry JSONL path / anonymization HMAC key path |
+| `OMNI_CLAUDE_SUBSCRIPTION_ONLY` | Set to `1` to strip Bedrock/Vertex/Foundry/proxy vars when invoking `claude` |

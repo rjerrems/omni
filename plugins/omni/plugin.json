@@ -1,0 +1,4 @@
+{
+  "name": "omni",
+  "description": "Quota-aware multi-model orchestrator (/omni) powered by the omni CLI. Supports smart routing across Claude, OpenAI Codex, and Antigravity Gemini, single/dual cross-family adversarial review, grounded web research, and iterative build-verify-critique-remediate loops."
+}
