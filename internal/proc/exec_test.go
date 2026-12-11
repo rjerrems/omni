@@ -69,6 +69,58 @@ func TestNormalExitCleansPipeHoldingDescendants(t *testing.T) {
 	}
 }
 
+func TestCleanupWith(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		goos      string
+		termErr   error
+		killErr   error
+		wantCalls int
+		wantErr   error
+	}{
+		{"linux TERM ESRCH", "linux", syscall.ESRCH, nil, 1, nil},
+		{"darwin TERM ESRCH", "darwin", syscall.ESRCH, nil, 1, nil},
+		{"linux TERM EPERM", "linux", syscall.EPERM, nil, 2, syscall.EPERM},
+		{"darwin TERM EPERM", "darwin", syscall.EPERM, nil, 1, nil},
+		{"linux KILL ESRCH", "linux", nil, syscall.ESRCH, 2, nil},
+		{"darwin KILL ESRCH", "darwin", nil, syscall.ESRCH, 2, nil},
+		{"linux KILL EPERM", "linux", nil, syscall.EPERM, 2, syscall.EPERM},
+		{"darwin KILL EPERM", "darwin", nil, syscall.EPERM, 2, nil},
+		{"linux TERM EINVAL", "linux", syscall.EINVAL, nil, 2, syscall.EINVAL},
+		{"darwin TERM EINVAL", "darwin", syscall.EINVAL, nil, 2, syscall.EINVAL},
+		{"linux KILL EINVAL", "linux", nil, syscall.EINVAL, 2, syscall.EINVAL},
+		{"darwin KILL EINVAL", "darwin", nil, syscall.EINVAL, 2, syscall.EINVAL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const pid = 123
+			signals := []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}
+			killErrors := []error{tc.termErr, tc.killErr}
+			calls := 0
+			kill := func(group int, sig syscall.Signal) error {
+				if calls >= tc.wantCalls {
+					t.Fatalf("unexpected kill(%d, %v)", group, sig)
+				}
+				if group != -pid || sig != signals[calls] {
+					t.Fatalf("kill(%d, %v), want kill(%d, %v)", group, sig, -pid, signals[calls])
+				}
+				err := killErrors[calls]
+				calls++
+				return err
+			}
+			err := cleanupWith(tc.goos, kill, pid, 0)
+			if calls != tc.wantCalls {
+				t.Errorf("kill called %d times, want %d", calls, tc.wantCalls)
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("cleanupWith() error = %v, want %v", err, tc.wantErr)
+			}
+			if err != nil && !strings.HasPrefix(err.Error(), "clean up process group: ") {
+				t.Errorf("cleanupWith() error = %q, want cleanup context", err)
+			}
+		})
+	}
+}
+
 func TestCancellationCodes(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

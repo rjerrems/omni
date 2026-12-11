@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -151,13 +152,23 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 
 // cleanup deliberately completes after cancellation; abandoning it leaks children.
 func cleanup(pid int, grace time.Duration) error {
-	termErr := syscall.Kill(-pid, syscall.SIGTERM)
-	if errors.Is(termErr, syscall.ESRCH) {
+	return cleanupWith(runtime.GOOS, syscall.Kill, pid, grace)
+}
+
+func isGoneProcessGroupErr(goos string, err error) bool {
+	// Darwin's XNU can return EPERM for an exiting or defunct group, or a
+	// recycled process group ID after Wait reaps the leader.
+	return errors.Is(err, syscall.ESRCH) || (goos == "darwin" && errors.Is(err, syscall.EPERM))
+}
+
+func cleanupWith(goos string, kill func(int, syscall.Signal) error, pid int, grace time.Duration) error {
+	termErr := kill(-pid, syscall.SIGTERM)
+	if isGoneProcessGroupErr(goos, termErr) {
 		return nil
 	}
 	time.Sleep(grace)
-	killErr := syscall.Kill(-pid, syscall.SIGKILL)
-	if errors.Is(killErr, syscall.ESRCH) {
+	killErr := kill(-pid, syscall.SIGKILL)
+	if isGoneProcessGroupErr(goos, killErr) {
 		killErr = nil
 	}
 	if err := errors.Join(termErr, killErr); err != nil {
