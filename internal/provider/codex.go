@@ -221,7 +221,7 @@ func parseCodexStdout(stdout string) codexStdout {
 	return out
 }
 
-var codexEfforts = map[string]bool{"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true}
+var codexEfforts = map[string]bool{"none": true, "minimal": true, "low": true, "medium": true, "high": true, "xhigh": true}
 
 // normalizeCodexEffort maps "max" to "xhigh" and rejects unsupported values.
 func normalizeCodexEffort(effort string) (string, error) {

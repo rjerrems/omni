@@ -352,6 +352,28 @@ func argsContainSeq(args []string, seq ...string) bool {
 	return false
 }
 
+func TestClaudeSystemPromptArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name, systemPrompt string
+		wantFlag           bool
+	}{
+		{"set", "  Return only a classification.  ", true},
+		{"empty", "", false},
+		{"whitespace only", " \t\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, _ := runClaudeArgs(t, Request{SystemPrompt: tc.systemPrompt})
+			if tc.wantFlag {
+				if !argsContainSeq(args, "--system-prompt", tc.systemPrompt) {
+					t.Errorf("args = %q, want --system-prompt followed by %q", args, tc.systemPrompt)
+				}
+			} else if slices.Contains(args, "--system-prompt") {
+				t.Errorf("args = %q, want --system-prompt omitted", args)
+			}
+		})
+	}
+}
+
 func TestClaudeHardenedArgs(t *testing.T) {
 	for _, sandbox := range []string{"", "read-only", "workspace-write", "danger-full-access"} {
 		t.Run("base "+sandbox, func(t *testing.T) {

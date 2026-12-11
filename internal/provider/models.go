@@ -47,6 +47,43 @@ type ProviderModelConfig struct {
 	Aliases map[string]string `json:"aliases,omitempty"`
 }
 
+// DecisionModelConfig configures optional model-assisted orchestration decisions.
+type DecisionModelConfig struct {
+	Enabled        bool              `json:"enabled"`
+	Providers      []string          `json:"providers,omitempty"`
+	Models         map[string]string `json:"models,omitempty"`
+	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
+}
+
+// Validate checks the decision policy retained by both normal loads and forced resets.
+func (c *DecisionModelConfig) Validate() error {
+	if c == nil {
+		return nil
+	}
+	if c.TimeoutSeconds < 0 {
+		return fmt.Errorf("decision_model.timeout_seconds must not be negative")
+	}
+	known := func(name string) bool {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "claude", "codex", "agy":
+			return true
+		default:
+			return false
+		}
+	}
+	for _, name := range c.Providers {
+		if !known(name) {
+			return fmt.Errorf("unknown provider %q in decision_model.providers", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Models)) {
+		if !known(name) {
+			return fmt.Errorf("unknown provider %q in decision_model.models", name)
+		}
+	}
+	return nil
+}
+
 // ModelConfig configures provider execution, tier mappings, role eligibility, and model validation.
 type ModelConfig struct {
 	// Providers lists the enabled provider names in preference order.
@@ -67,7 +104,8 @@ type ModelConfig struct {
 	BalanceRoles []string `json:"balance_roles,omitempty"`
 	// RoleFallbackProviders maps normalized role names to ordered fallback provider names
 	// demoted behind primary providers when routing without an explicit pin.
-	RoleFallbackProviders map[string][]string `json:"role_fallback_providers,omitempty"`
+	RoleFallbackProviders map[string][]string  `json:"role_fallback_providers,omitempty"`
+	DecisionModel         *DecisionModelConfig `json:"decision_model,omitempty"`
 }
 
 // DefaultModelConfig returns the standard configuration with claude, codex, and agy.
@@ -572,6 +610,9 @@ func DeterministicProviders(cfg ModelConfig) []string {
 }
 
 func validateConfig(cfg ModelConfig) error {
+	if err := cfg.DecisionModel.Validate(); err != nil {
+		return err
+	}
 	exactClaim := make(map[string]string)
 	provs := DeterministicProviders(cfg)
 	for _, prov := range provs {
@@ -672,6 +713,7 @@ func LoadModelConfig(path string) (ModelConfig, error) {
 		PairingPreference     map[string][]string                  `json:"pairing_preference"`
 		BalanceRoles          *[]string                            `json:"balance_roles"`
 		RoleFallbackProviders map[string][]string                  `json:"role_fallback_providers"`
+		DecisionModel         *DecisionModelConfig                 `json:"decision_model"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return ModelConfig{}, fmt.Errorf("decode model config %q: %w", path, err)
@@ -680,6 +722,7 @@ func LoadModelConfig(path string) (ModelConfig, error) {
 	if raw.Providers != nil {
 		cfg.Providers = NormalizeProviders(*raw.Providers)
 	}
+	cfg.DecisionModel = raw.DecisionModel
 	if raw.DisabledProviders != nil {
 		cfg.DisabledProviders = NormalizeProviders(*raw.DisabledProviders)
 	}
@@ -941,6 +984,12 @@ func deepCopyConfig(c ModelConfig) ModelConfig {
 		for k, v := range c.RoleFallbackProviders {
 			cp.RoleFallbackProviders[k] = cloneStrings(v)
 		}
+	}
+	if c.DecisionModel != nil {
+		decision := *c.DecisionModel
+		decision.Providers = cloneStrings(decision.Providers)
+		decision.Models = maps.Clone(decision.Models)
+		cp.DecisionModel = &decision
 	}
 	return cp
 }

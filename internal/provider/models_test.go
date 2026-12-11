@@ -1273,3 +1273,47 @@ func TestLoadModelConfigAllowlistOverrideClearsInheritedDefaults(t *testing.T) {
 		})
 	}
 }
+
+func TestDecisionModelConfigLoadValidateAndDeepCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		config  string
+		wantErr string
+	}{
+		{"valid", `{"enabled":true,"providers":[" CoDeX ","agy"],"models":{" CLAUDE ":"claude-haiku-5-5"},"timeout_seconds":7}`, ""},
+		{"negative timeout", `{"timeout_seconds":-1}`, "decision_model.timeout_seconds"},
+		{"unknown provider", `{"providers":["unknown"]}`, "decision_model.providers"},
+		{"unknown model key", `{"models":{"unknown":"lite"}}`, "decision_model.models"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "models.json")
+			if err := os.WriteFile(path, []byte(`{"decision_model":`+tc.config+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadModelConfig(path)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("LoadModelConfig() error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := &DecisionModelConfig{
+				Enabled: true, Providers: []string{" CoDeX ", "agy"},
+				Models: map[string]string{" CLAUDE ": "claude-haiku-5-5"}, TimeoutSeconds: 7,
+			}
+			if !reflect.DeepEqual(cfg.DecisionModel, want) {
+				t.Fatalf("decision config = %+v, want %+v", cfg.DecisionModel, want)
+			}
+			copied := deepCopyConfig(cfg)
+			copied.DecisionModel.Enabled = false
+			copied.DecisionModel.Providers[0] = "claude"
+			copied.DecisionModel.Models[" CLAUDE "] = "changed"
+			if !reflect.DeepEqual(cfg.DecisionModel, want) {
+				t.Fatalf("copy mutated original decision config: %+v", cfg.DecisionModel)
+			}
+		})
+	}
+}

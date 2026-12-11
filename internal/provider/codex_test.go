@@ -426,9 +426,9 @@ func TestNormalizeCodexEffort(t *testing.T) {
 		in, want string
 		valid    bool
 	}{
-		{"", "", true}, {"minimal", "minimal", true}, {"low", "low", true}, {"medium", "medium", true},
+		{"", "", true}, {"none", "none", true}, {"minimal", "minimal", true}, {"low", "low", true}, {"medium", "medium", true},
 		{"high", "high", true}, {"xhigh", "xhigh", true}, {"max", "xhigh", true}, {"HIGH", "high", true},
-		{"turbo", "", false}, {"none", "", false},
+		{"turbo", "", false},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
 			got, err := normalizeCodexEffort(tc.in)

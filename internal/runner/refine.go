@@ -184,6 +184,9 @@ func (r *Runner) Refine(ctx context.Context, request RefineRequest) (out RefineR
 			s.fail(ctx, ExitMaxRounds, StopReasonMaxRounds, fmt.Errorf("findings remain at or above %s severity", s.minimum))
 			return s.out
 		}
+		if round > 0 && s.checkStall(ctx, &cfg, findings) {
+			return s.out
+		}
 		s.activeFindings = findings
 		s.remediating = true
 		remediation, err := s.builderRequest(ctx, "remediate", round+1)
@@ -601,6 +604,7 @@ func (s *refinement) critique(ctx context.Context) (ReviewReport, bool) {
 		staticHeader += "\nNo deterministic verification commands were configured. Disclose this in unverified_areas."
 	} else {
 		staticHeader += " Flag modified test files that are not covered by the listed verification commands."
+		staticHeader += " Disclose uncovered test files in unverified_areas or as low-severity informational notes; do not grade missing --verify coverage alone as medium or higher because the builder cannot modify caller-configured --verify commands."
 	}
 	packagedStatic := staticHeader + s.frozenContext
 	if s.frozenContext == "" {

@@ -88,6 +88,18 @@
       "codex"
     ]
   },
+  "decision_model": {
+    "enabled": false,
+    "providers": [
+      "codex",
+      "claude"
+    ],
+    "models": {
+      "codex": "gpt-6-luna",
+      "claude": "claude-haiku-5-5"
+    },
+    "timeout_seconds": 15
+  },
   "provider_models": {
     "claude": {
       "default_model": "claude-sonnet-5-5",

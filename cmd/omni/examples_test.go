@@ -167,11 +167,30 @@ func TestExamplesModelConfigs(t *testing.T) {
 				}
 				for _, key := range []string{
 					"providers", "disabled_providers", "tiers", "roles", "balance_roles",
-					"role_fallback_providers", "routing_priors", "pairing_preference", "provider_models",
+					"role_fallback_providers", "routing_priors", "pairing_preference", "decision_model", "provider_models",
 				} {
 					if _, ok := fields[key]; !ok {
 						t.Errorf("%s missing top-level key %q", tc.relPath, key)
 					}
+				}
+				if cfg.DecisionModel == nil {
+					t.Fatalf("%s DecisionModel = nil, want non-nil", tc.relPath)
+				}
+				if cfg.DecisionModel.Enabled {
+					t.Errorf("DecisionModel.Enabled = true, want false")
+				}
+				if want := []string{"codex", "claude"}; !slices.Equal(cfg.DecisionModel.Providers, want) {
+					t.Errorf("DecisionModel.Providers = %v, want %v", cfg.DecisionModel.Providers, want)
+				}
+				wantDecisionModels := map[string]string{
+					"codex":  "gpt-6-luna",
+					"claude": "claude-haiku-5-5",
+				}
+				if !maps.Equal(cfg.DecisionModel.Models, wantDecisionModels) {
+					t.Errorf("DecisionModel.Models = %v, want %v", cfg.DecisionModel.Models, wantDecisionModels)
+				}
+				if cfg.DecisionModel.TimeoutSeconds != 15 {
+					t.Errorf("DecisionModel.TimeoutSeconds = %d, want 15", cfg.DecisionModel.TimeoutSeconds)
 				}
 				providerModels, ok := fields["provider_models"].(map[string]any)
 				if !ok {

@@ -14,6 +14,11 @@ func TestClassification(t *testing.T) {
 	}{
 		{"coding", "implement a function", "coding", "medium", "B", false},
 		{"research", "research sources", "research", "medium", "A", false},
+		{"research about packages", "Research the best Go HTTP router package for our repository", "research", "medium", "A", false},
+		{"repository investigation", "Investigate how the repository parses package metadata", "research", "medium", "A", false},
+		{"coding with research terms", "Implement a function to research sources", "coding", "medium", "B", false},
+		{"research with reasoning terms", "Research the repository architecture", "research", "medium", "A", false},
+		{"code noun without an action", "Show the package metadata", "coding", "medium", "B", false},
 		{"reasoning", "design distributed architecture", "reasoning", "complex", "A", false},
 		{"simple", "quick summarize", "general", "simple", "A", false},
 		{"dual", "compare answers", "general", "medium", "C", true},

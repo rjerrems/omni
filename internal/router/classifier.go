@@ -26,13 +26,14 @@ type Task struct {
 func Classify(prompt string, dual bool) Task {
 	task := Task{Kind: "general", Complexity: "medium", Archetype: "A"}
 	lower := strings.ToLower(prompt)
-	if hasWord(lower, "code", "debug", "implement", "refactor", "fix", "wire", "unit test", "repository", "function", "package", "method", "struct", "widget") {
+	switch {
+	case hasWord(lower, "debug", "implement", "refactor", "fix", "wire", "unit test"):
 		task.Kind, task.Archetype = "coding", "B"
-	}
-	if task.Kind != "coding" && hasWord(lower, "research", "sources", "investigate", "survey") {
+	case hasWord(lower, "research", "sources", "investigate", "survey"):
 		task.Kind = "research"
-	}
-	if task.Kind != "coding" && hasWord(lower, "prove", "reason", "architecture", "design", "analyze") {
+	case hasWord(lower, "code", "repository", "function", "package", "method", "struct", "widget"):
+		task.Kind, task.Archetype = "coding", "B"
+	case hasWord(lower, "prove", "reason", "architecture", "design", "analyze"):
 		task.Kind = "reasoning"
 	}
 	if (len(prompt) < 300 && hasWord(lower, "summarize", "translate", "extract", "simple", "quick", "trivial", "typo", "rename")) ||

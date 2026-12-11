@@ -2438,7 +2438,7 @@ func TestRefineSetsMaxRoundsAndLatestVerification(t *testing.T) {
 	}
 }
 
-func TestRefineModifiedTestFileDisclosure(t *testing.T) {
+func TestRefineUncoveredTestFileDisclosure(t *testing.T) {
 	tests := []struct {
 		name   string
 		verify []string
@@ -2491,8 +2491,11 @@ func TestRefineModifiedTestFileDisclosure(t *testing.T) {
 			if !slices.Equal(got.TestFilesModified, []string{"pkg/uncovered/foo_test.go"}) {
 				t.Errorf("TestFilesModified = %v, want [pkg/uncovered/foo_test.go]", got.TestFilesModified)
 			}
-			if !strings.Contains(criticPrompt, "Flag modified test files that are not covered by the listed verification commands.") {
-				t.Errorf("critic prompt missing uncovered-test instruction")
+			wantGuidance := "Flag modified test files that are not covered by the listed verification commands." +
+				" Disclose uncovered test files in unverified_areas or as low-severity informational notes;" +
+				" do not grade missing --verify coverage alone as medium or higher because the builder cannot modify caller-configured --verify commands."
+			if !strings.Contains(criticPrompt, wantGuidance) {
+				t.Errorf("critic prompt missing uncovered-test instruction and severity guidance: %q", wantGuidance)
 			}
 			for _, w := range got.Warnings {
 				if strings.Contains(w, "not referenced by --verify") {

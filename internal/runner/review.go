@@ -243,7 +243,18 @@ func (r *Runner) Review(ctx context.Context, review ReviewRequest) (out ReviewRe
 			out.Reports = append(out.Reports, secondReport)
 			idx1 := 1
 			r.emitReviewObserved(secondReq, "reviewer", &idx1, secondReport.Verdict, secondReport.Findings, secondReport.reportRepaired)
-			out.Findings = mergeFindings(report.Findings, secondReport.Findings)
+			if len(report.Findings) > 0 && len(secondReport.Findings) > 0 {
+				deciderReq := req
+				// Reviewer eligibility applies only to the two reviews.
+				deciderReq.Exclude = review.Exclude
+				out.Findings = r.mergeDualFindings(ctx, cfg, deciderReq, report.Findings, secondReport.Findings, &out.Response)
+				if req.MaxTokens > 0 && out.TokensUsed > req.MaxTokens {
+					out.OK, out.ReturnCode, out.StopReason, out.Error = false, int(ExitMaxRounds), StopReasonMaxTokens, "token budget exceeded"
+					return out
+				}
+			} else {
+				out.Findings = mergeFindings(report.Findings, secondReport.Findings)
+			}
 			r.emitReviewObserved(req, "merged", nil, aggregateVerdict(out.Reports), out.Findings, false)
 		}
 	}
@@ -509,18 +520,25 @@ func mergeFindings(first, second []Finding) []Finding {
 
 		if bestIdx >= 0 {
 			matchedFirst[bestIdx] = true
-			merged[bestIdx].HighConfidence = true
-			if severityRank[finding.Severity] > severityRank[merged[bestIdx].Severity] {
-				merged[bestIdx].Severity = finding.Severity
-				merged[bestIdx].Title = finding.Title
-				merged[bestIdx].Trigger = finding.Trigger
-				merged[bestIdx].Remediation = finding.Remediation
-			}
+			merged[bestIdx] = mergeMatchedFinding(merged[bestIdx], finding)
 		} else {
 			merged = append(merged, finding)
 		}
 	}
 	return merged
+}
+
+func mergeMatchedFinding(first, second Finding) Finding {
+	first.HighConfidence = true
+	if severityRank[second.Severity] > severityRank[first.Severity] {
+		first.Severity = second.Severity
+		first.Category = second.Category
+		first.Line = second.Line
+		first.Title = second.Title
+		first.Trigger = second.Trigger
+		first.Remediation = second.Remediation
+	}
+	return first
 }
 
 func (r *Runner) emitReviewObserved(req Request, scope string, reviewerIdx *int, verdict string, findings []Finding, reportRepaired bool) {

@@ -150,9 +150,14 @@ func TestAGYMaxEffort(t *testing.T) {
 func TestAGYWebSearchDisabledIsContractError(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "spawned")
 	command := fakeCommand(t, "touch "+marker+"\ncat >/dev/null\n")
-	got := (AGY{Command: command}).Execute(context.Background(), Request{Prompt: "x", WebSearch: "disabled"})
-	if got.ReturnCode != 2 || got.Error == nil || got.Error.Class != quota.ContractError {
-		t.Fatalf("Execute() = %+v; want contract error rc=2", got)
+	for _, req := range []Request{
+		{Prompt: "x", WebSearch: "disabled"},
+		{Prompt: "x", NoFileTools: true, Sandbox: "read-only", WebSearch: "disabled"},
+	} {
+		got := (AGY{Command: command}).Execute(context.Background(), req)
+		if got.ReturnCode != 2 || got.Error == nil || got.Error.Class != quota.ContractError {
+			t.Fatalf("Execute(%+v) = %+v; want contract error rc=2", req, got)
+		}
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("subprocess was spawned")
@@ -222,7 +227,7 @@ func TestAGYNoFileTools(t *testing.T) {
 	}
 	assertSettings(t, extractSettings(t, text), false)
 
-	quiet := (AGY{Command: command}).Execute(context.Background(), Request{Prompt: "synthesize", NoFileTools: true, Sandbox: "read-only", WebSearch: ""})
+	quiet := (AGY{Command: command}).Execute(context.Background(), Request{Prompt: "synthesize", NoFileTools: true, Sandbox: "read-only"})
 	if quiet.Error != nil {
 		t.Fatalf("Execute() quiet failed: %v", quiet.Error)
 	}
