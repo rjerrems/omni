@@ -774,11 +774,20 @@ func LoadModelConfig(path string) (ModelConfig, error) {
 		if pm.DefaultModel != "" {
 			basePM.DefaultModel = pm.DefaultModel
 		}
-		if pm.AllowedModels != nil {
+		switch {
+		case pm.AllowedModels != nil && pm.AllowedPrefixes == nil:
 			basePM.AllowedModels = cloneStrings(*pm.AllowedModels)
-		}
-		if pm.AllowedPrefixes != nil {
+			basePM.AllowedPrefixes = nil
+		case pm.AllowedPrefixes != nil && pm.AllowedModels == nil:
 			basePM.AllowedPrefixes = cloneStrings(*pm.AllowedPrefixes)
+			basePM.AllowedModels = nil
+		default:
+			if pm.AllowedModels != nil {
+				basePM.AllowedModels = cloneStrings(*pm.AllowedModels)
+			}
+			if pm.AllowedPrefixes != nil {
+				basePM.AllowedPrefixes = cloneStrings(*pm.AllowedPrefixes)
+			}
 		}
 		if pm.RoleAllowedPrefixes != nil {
 			if basePM.RoleAllowedPrefixes == nil {

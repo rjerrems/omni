@@ -1470,3 +1470,44 @@ printf '{"response":"ok"}'
 		}
 	})
 }
+
+func TestClaudeExecuteAuthHint(t *testing.T) {
+	const wantHint = `hint: run "claude auth login" or export CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY in non-interactive environments`
+
+	t.Run("auth error rc=1 includes hint", func(t *testing.T) {
+		cmd := fakeCommand(t, `
+echo "not logged in; please run claude login" >&2
+exit 1
+`)
+		res := (Claude{Command: cmd}).Execute(context.Background(), Request{Prompt: "hello", Model: "sonnet"})
+		if res.Error == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if res.Error.Class != quota.AuthOrBinaryError {
+			t.Fatalf("Error.Class = %s, want %s", res.Error.Class, quota.AuthOrBinaryError)
+		}
+		if res.ReturnCode != 1 {
+			t.Fatalf("ReturnCode = %d, want 1", res.ReturnCode)
+		}
+		if !strings.Contains(res.Error.Error(), wantHint) {
+			t.Errorf("Error() = %q, want substring %q", res.Error.Error(), wantHint)
+		}
+	})
+
+	t.Run("missing binary rc=127 omits hint", func(t *testing.T) {
+		cmd := Command{Path: filepath.Join(t.TempDir(), "nonexistent-claude")}
+		res := (Claude{Command: cmd}).Execute(context.Background(), Request{Prompt: "hello", Model: "sonnet"})
+		if res.Error == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if res.Error.Class != quota.AuthOrBinaryError {
+			t.Fatalf("Error.Class = %s, want %s", res.Error.Class, quota.AuthOrBinaryError)
+		}
+		if res.ReturnCode != 127 {
+			t.Fatalf("ReturnCode = %d, want 127", res.ReturnCode)
+		}
+		if strings.Contains(res.Error.Error(), wantHint) {
+			t.Errorf("Error() = %q, must not include auth hint on rc=127", res.Error.Error())
+		}
+	})
+}

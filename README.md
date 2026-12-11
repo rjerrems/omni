@@ -22,7 +22,7 @@ Omni routes prompts across independent model families with persistent quota/cool
 - Go 1.24+ (if building from source)
 - Git
 - One or more supported provider CLIs installed and authenticated on your `PATH`:
-  - `claude` (Claude Code CLI — supports subscription login, `ANTHROPIC_API_KEY`, Bedrock, Vertex, Foundry, or custom `ANTHROPIC_BASE_URL`)
+  - `claude` (Claude Code CLI — supports subscription login, `ANTHROPIC_API_KEY`, Bedrock, Vertex, Foundry, or custom `ANTHROPIC_BASE_URL`). Note: `omni` does not scrape shell rc files such as `~/.bashrc`, so headless or non-interactive callers should authenticate via `claude auth login` or export `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` in the session environment.
   - `codex` (OpenAI Codex CLI)
   - `agy` (Antigravity CLI)
 

@@ -164,6 +164,9 @@ func (c Claude) Execute(ctx context.Context, req Request) Result {
 	}
 	output, result := c.run(ctx, req, args, env)
 	envelope, result := decodeEnvelope(output, result)
+	if result.Error != nil && result.Error.Class == quota.AuthOrBinaryError && result.ReturnCode != 127 {
+		result = fail(result, quota.AuthOrBinaryError, fmt.Errorf("%w; hint: run \"claude auth login\" or export CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY in non-interactive environments", result.Error))
+	}
 	if len(envelope.ModelUsage) == 0 && result.Error == nil {
 		return fail(result, quota.AdapterError, fmt.Errorf("claude response missing model usage audit"))
 	}

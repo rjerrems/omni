@@ -1128,3 +1128,84 @@ echo "disabled-cli 0.0.1"`)
 		t.Fatalf("disabled provider binary was probed (marker %s exists, err=%v)", probeMarker, err)
 	}
 }
+
+func TestModelsSyncClaudeAllowedModelsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	modelsPath := filepath.Join(dir, "models.json")
+	initial := `{
+  "provider_models": {
+    "claude": {
+      "allowed_models": ["claude-opus-5-5"]
+    }
+  }
+}
+`
+	if err := os.WriteFile(modelsPath, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"models", "sync", "--models-file", modelsPath}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("models sync exit = %d, want 0; stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	reloaded, err := provider.LoadModelConfig(modelsPath)
+	if err != nil {
+		t.Fatalf("LoadModelConfig(%s) after sync: %v", modelsPath, err)
+	}
+	claudePM := reloaded.ProviderModels["claude"]
+	if !slices.Equal(claudePM.AllowedModels, []string{"claude-opus-5-5"}) {
+		t.Fatalf("reloaded claude.AllowedModels = %#v, want [claude-opus-5-5]", claudePM.AllowedModels)
+	}
+	if claudePM.AllowedPrefixes != nil {
+		t.Fatalf("reloaded claude.AllowedPrefixes = %#v, want nil", claudePM.AllowedPrefixes)
+	}
+	if _, err := provider.ResolveClaudeModelWithConfig(&reloaded, "claude-opus-5-5"); err != nil {
+		t.Errorf("ResolveClaudeModelWithConfig(claude-opus-5-5) unexpected error: %v", err)
+	}
+	if _, err := provider.ResolveClaudeModelWithConfig(&reloaded, "claude-sonnet-5-5"); err == nil {
+		t.Errorf("ResolveClaudeModelWithConfig(claude-sonnet-5-5) succeeded, want rejection")
+	}
+}
+
+func TestModelsSyncClaudeAllowedModelsAndDefaultPrefixRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	modelsPath := filepath.Join(dir, "models.json")
+	initial := `{
+  "provider_models": {
+    "claude": {
+      "allowed_models": ["claude-opus-5-5"],
+      "allowed_prefixes": ["claude-"]
+    }
+  }
+}
+`
+	if err := os.WriteFile(modelsPath, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(context.Background(), []string{"models", "sync", "--models-file", modelsPath}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("models sync exit = %d, want 0; stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	reloaded, err := provider.LoadModelConfig(modelsPath)
+	if err != nil {
+		t.Fatalf("LoadModelConfig(%s) after sync: %v", modelsPath, err)
+	}
+	claudePM := reloaded.ProviderModels["claude"]
+	if !slices.Equal(claudePM.AllowedModels, []string{"claude-opus-5-5"}) {
+		t.Fatalf("reloaded claude.AllowedModels = %#v, want [claude-opus-5-5]", claudePM.AllowedModels)
+	}
+	if !slices.Equal(claudePM.AllowedPrefixes, []string{"claude-"}) {
+		t.Fatalf("reloaded claude.AllowedPrefixes = %#v, want [claude-]", claudePM.AllowedPrefixes)
+	}
+	if _, err := provider.ResolveClaudeModelWithConfig(&reloaded, "claude-opus-5-5"); err != nil {
+		t.Errorf("ResolveClaudeModelWithConfig(claude-opus-5-5) unexpected error: %v", err)
+	}
+	if _, err := provider.ResolveClaudeModelWithConfig(&reloaded, "claude-sonnet-5-5"); err != nil {
+		t.Errorf("ResolveClaudeModelWithConfig(claude-sonnet-5-5) unexpected error: %v", err)
+	}
+}

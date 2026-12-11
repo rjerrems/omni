@@ -1207,3 +1207,69 @@ func TestRoleFallbackProvidersLoadValidateAndDeepCopy(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadModelConfigAllowlistOverrideClearsInheritedDefaults(t *testing.T) {
+	tests := []struct {
+		name         string
+		config       string
+		wantModels   []string
+		wantPrefixes []string
+		acceptModels []string
+		rejectModels []string
+	}{
+		{
+			name:         "allowed_models only clears inherited allowed_prefixes",
+			config:       `{"provider_models":{"claude":{"allowed_models":["claude-opus-5-5"]}}}`,
+			wantModels:   []string{"claude-opus-5-5"},
+			wantPrefixes: nil,
+			acceptModels: []string{"claude-opus-5-5"},
+			rejectModels: []string{"claude-sonnet-5-5"},
+		},
+		{
+			name:         "both allowed_models and allowed_prefixes preserved",
+			config:       `{"provider_models":{"claude":{"allowed_models":["claude-opus-5-5"],"allowed_prefixes":["claude-haiku-"]}}}`,
+			wantModels:   []string{"claude-opus-5-5"},
+			wantPrefixes: []string{"claude-haiku-"},
+			acceptModels: []string{"claude-opus-5-5", "claude-haiku-5-5"},
+			rejectModels: []string{"claude-sonnet-5-5"},
+		},
+		{
+			name:         "allowed_prefixes only clears allowed_models",
+			config:       `{"provider_models":{"claude":{"allowed_prefixes":["claude-haiku-"]}}}`,
+			wantModels:   nil,
+			wantPrefixes: []string{"claude-haiku-"},
+			acceptModels: []string{"claude-haiku-5-5"},
+			rejectModels: []string{"claude-opus-5-5", "claude-sonnet-5-5"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "models.json")
+			if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadModelConfig(path)
+			if err != nil {
+				t.Fatalf("LoadModelConfig() error = %v", err)
+			}
+			pm := cfg.ProviderModels["claude"]
+			if !slices.Equal(pm.AllowedModels, tc.wantModels) {
+				t.Errorf("claude AllowedModels = %#v, want %#v", pm.AllowedModels, tc.wantModels)
+			}
+			if !slices.Equal(pm.AllowedPrefixes, tc.wantPrefixes) {
+				t.Errorf("claude AllowedPrefixes = %#v, want %#v", pm.AllowedPrefixes, tc.wantPrefixes)
+			}
+			for _, m := range tc.acceptModels {
+				if _, err := ResolveClaudeModelWithConfig(&cfg, m); err != nil {
+					t.Errorf("ResolveClaudeModelWithConfig(%q) unexpected error: %v", m, err)
+				}
+			}
+			for _, m := range tc.rejectModels {
+				if _, err := ResolveClaudeModelWithConfig(&cfg, m); err == nil {
+					t.Errorf("ResolveClaudeModelWithConfig(%q) succeeded, want rejection", m)
+				}
+			}
+		})
+	}
+}

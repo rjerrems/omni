@@ -665,6 +665,14 @@ func modelConfigProvider(pm, defaults provider.ProviderModelConfig, full bool) p
 	if pm.AllowedPrefixes != nil {
 		out.AllowedPrefixes = modelConfigList(pm.AllowedPrefixes, defaults.AllowedPrefixes, full || defaults.AllowedPrefixes == nil)
 	}
+	// LoadModelConfig clears the counterpart allowlist when only one is present,
+	// so serialize both whenever either is emitted and both are configured.
+	if out.AllowedModels != nil && pm.AllowedPrefixes != nil {
+		out.AllowedPrefixes = modelConfigList(pm.AllowedPrefixes, defaults.AllowedPrefixes, true)
+	}
+	if out.AllowedPrefixes != nil && pm.AllowedModels != nil {
+		out.AllowedModels = modelConfigList(pm.AllowedModels, defaults.AllowedModels, true)
+	}
 
 	prefixOverrides := make(map[string]*[]string)
 	for role, prefixes := range pm.RoleAllowedPrefixes {
