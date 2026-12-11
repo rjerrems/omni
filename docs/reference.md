@@ -96,7 +96,7 @@ Core `omni` has zero GCP or cloud-SDK dependency; it is a standalone local Go CL
 - **Sibling optional Claude backends:**
   - **AWS Bedrock:** `CLAUDE_CODE_USE_BEDROCK=1` with `AWS_*` variables (passed through by default; stripped when `OMNI_CLAUDE_SUBSCRIPTION_ONLY=1`).
   - **Azure AI Foundry:** `CLAUDE_CODE_USE_FOUNDRY=1` with `AZURE_*` variables (passed through by default; stripped when `OMNI_CLAUDE_SUBSCRIPTION_ONLY=1`).
-- **`omni research` URL resolution (`internal/runner/`).** Omni resolves Google grounding redirect links (`vertexaisearch.cloud.google.com`) via outbound HTTPS `HEAD`/`GET` requests without a GCP project, ADC, or enabled GCP APIs.
+- **`omni research` URL resolution (`internal/router/policy.go`, `internal/runner/research_urls.go`).** The router prefers `agy` for native Google Search grounding (while `codex` and `claude` use their own native web search tools), which emits `https://vertexaisearch.cloud.google.com/grounding-api-redirect/...` links during research discovery. Omni does not call Vertex AI Search / Discovery Engine APIs directly; `internal/runner/research_urls.go` resolves those links deterministically via plain outbound HTTPS `HEAD`/`GET` requests without a GCP project, ADC, or enabled GCP APIs.
 - **`agy` authentication.** Standard `agy` sign-in requires no Omni-managed GCP project or API setup. Cloud-backed modes such as `AGY_ADC_AUTH=true` have their own GCP project and API prerequisites managed by `agy`. `ScrubResearchEnv` preserves `GOOGLE_*`, `GEMINI_*`, `AGY_*`, and `ANTIGRAVITY_*` for `agy`.
 
 ## Environment Variables & Eval Canary
