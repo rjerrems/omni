@@ -18,7 +18,12 @@ Check live flags anytime with `omni <command> --help`.
    ```sh
    go install github.com/rjerrems/omni/cmd/omni@latest
    ```
-2. **Install this plugin directory** into your agent harness's plugin directory (e.g., `~/.gemini/config/plugins/omni` for Antigravity).
+2. **Install this plugin directory** into your agent harness's plugin directory. `plugins/omni/` uses Antigravity's native plugin bundle format (`plugin.json` + `rules/AGENTS.md` + `skills/omni/SKILL.md`; `skills/omni/SKILL.md` can also be used standalone in other Agent Skills harnesses). From a local checkout, keep `~/.gemini/config/plugins/omni` in sync with:
+   ```sh
+   make install-plugin
+   # Or override destination:
+   make install-plugin AGY_PLUGIN_DIR=/path/to/plugins/omni
+   ```
 3. **Offline CLI configuration & routing readiness** *(verifies local config and routing policy only — does not invoke live provider CLIs)*:
    ```sh
    omni version

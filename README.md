@@ -97,7 +97,7 @@ See [docs/reference.md](docs/reference.md#cloud-backends--gcp-setup) for the ful
 
 ## Agent Plugin (`/omni`)
 
-The companion agent plugin and skill live in [`plugins/omni/`](plugins/omni/README.md). By default, [`plugins/omni/rules/AGENTS.md`](plugins/omni/rules/AGENTS.md) is **opt-in** (activates when you invoke `/omni` or explicitly request multi-model orchestration). See [`plugins/omni/README.md`](plugins/omni/README.md) for installation and an optional always-on snippet.
+The companion agent plugin and skill live in [`plugins/omni/`](plugins/omni/README.md). To install the Antigravity plugin bundle into `$(AGY_PLUGIN_DIR)` (default `~/.gemini/config/plugins/omni`), run `make install-plugin`. By default, [`plugins/omni/rules/AGENTS.md`](plugins/omni/rules/AGENTS.md) is **opt-in** (activates when you invoke `/omni` or explicitly request multi-model orchestration). See [`plugins/omni/README.md`](plugins/omni/README.md) for installation and an optional always-on snippet.
 
 ## Configuration & Environment Variables
 
