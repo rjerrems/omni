@@ -1,0 +1,214 @@
+{
+  "providers": [
+    "claude",
+    "codex",
+    "agy"
+  ],
+  "disabled_providers": [],
+  "tiers": {
+    "fast": {
+      "claude": "claude-haiku-5-5",
+      "codex": "gpt-6-luna",
+      "agy": "gemini-4-hydrogen-low"
+    },
+    "balanced": {
+      "claude": "claude-sonnet-5-5",
+      "codex": "gpt-6.2-sol",
+      "agy": "gemini-4-hydrogen-medium"
+    },
+    "deep": {
+      "claude": "claude-opus-5-5",
+      "codex": "gpt-6.2-astra",
+      "agy": "gemini-4-neon-high"
+    }
+  },
+  "roles": {
+    "builder": [
+      "claude",
+      "codex",
+      "agy"
+    ],
+    "critic": [
+      "claude",
+      "codex",
+      "agy"
+    ],
+    "review": [
+      "claude",
+      "codex",
+      "agy"
+    ],
+    "research": [
+      "claude",
+      "codex",
+      "agy"
+    ],
+    "dual": [
+      "claude",
+      "codex",
+      "agy"
+    ]
+  },
+  "balance_roles": [
+    "builder"
+  ],
+  "role_fallback_providers": {
+    "critic": [
+      "agy"
+    ],
+    "review": [
+      "agy"
+    ]
+  },
+  "routing_priors": {
+    "coding": {
+      "complex": {
+        "codex": 2,
+        "claude": 1
+      }
+    },
+    "reasoning": {
+      "medium": {
+        "claude": 2,
+        "codex": 1
+      }
+    }
+  },
+  "pairing_preference": {
+    "claude": [
+      "codex",
+      "agy"
+    ],
+    "codex": [
+      "claude",
+      "agy"
+    ],
+    "agy": [
+      "claude",
+      "codex"
+    ]
+  },
+  "provider_models": {
+    "claude": {
+      "default_model": "claude-sonnet-5-5",
+      "allowed_models": [
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5"
+      ],
+      "allowed_prefixes": [
+        "claude-"
+      ],
+      "role_allowed_prefixes": {
+        "critic": [
+          "claude-sonnet-",
+          "claude-opus-"
+        ]
+      },
+      "role_tiers": {
+        "critic": {
+          "balanced": "claude-opus-5-5"
+        }
+      },
+      "aliases": {
+        "sonnet": "claude-sonnet-5-5",
+        "sonnet-5.5": "claude-sonnet-5-5",
+        "sonnet-5-5": "claude-sonnet-5-5",
+        "claude-sonnet-5-5": "claude-sonnet-5-5",
+        "opus": "claude-opus-5-5",
+        "opus-5.5": "claude-opus-5-5",
+        "opus-5-5": "claude-opus-5-5",
+        "claude-opus-5-5": "claude-opus-5-5",
+        "haiku": "claude-haiku-5-5",
+        "haiku-5.5": "claude-haiku-5-5",
+        "haiku-5-5": "claude-haiku-5-5",
+        "claude-haiku-5-5": "claude-haiku-5-5"
+      }
+    },
+    "codex": {
+      "default_model": "gpt-6.2-sol",
+      "allowed_models": [
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra"
+      ],
+      "allowed_prefixes": [
+        "gpt-",
+        "o3",
+        "o4"
+      ],
+      "role_allowed_prefixes": {
+        "critic": [
+          "gpt-6.2-"
+        ]
+      },
+      "role_tiers": {
+        "review": {
+          "balanced": "gpt-6.2-astra"
+        }
+      },
+      "aliases": {
+        "terra": "gpt-6.1-terra",
+        "gpt-6.1-terra": "gpt-6.1-terra",
+        "luna": "gpt-6-luna",
+        "gpt-6-luna": "gpt-6-luna",
+        "sol": "gpt-6.2-sol",
+        "gpt-6.2-sol": "gpt-6.2-sol",
+        "astra": "gpt-6.2-astra",
+        "gpt-6.2-astra": "gpt-6.2-astra"
+      }
+    },
+    "agy": {
+      "default_model": "gemini-4-hydrogen-medium",
+      "allowed_models": [
+        "gemini-4-hydrogen-low",
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-high",
+        "gemini-4-neon-low",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-high"
+      ],
+      "allowed_prefixes": [
+        "gemini-4-hydrogen-",
+        "gemini-4-neon-"
+      ],
+      "role_allowed_prefixes": {
+        "critic": [
+          "gemini-4-neon-"
+        ],
+        "review": [
+          "gemini-4-neon-"
+        ],
+        "dual": [
+          "gemini-4-neon-"
+        ]
+      },
+      "role_tiers": {
+        "critic": {
+          "fast": "gemini-4-neon-low",
+          "balanced": "gemini-4-neon-medium"
+        },
+        "review": {
+          "fast": "gemini-4-neon-low",
+          "balanced": "gemini-4-neon-medium",
+          "deep": "gemini-4-neon-high"
+        }
+      },
+      "aliases": {
+        "hydrogen": "gemini-4-hydrogen-low",
+        "hydrogen-low": "gemini-4-hydrogen-low",
+        "hydrogen-medium": "gemini-4-hydrogen-medium",
+        "hydrogen-high": "gemini-4-hydrogen-high",
+        "hydrogen-xhigh": "gemini-4-hydrogen-xhigh",
+        "gemini-4-hydrogen": "gemini-4-hydrogen-low",
+        "neon": "gemini-4-neon-high",
+        "neon-low": "gemini-4-neon-low",
+        "neon-medium": "gemini-4-neon-medium",
+        "neon-high": "gemini-4-neon-high",
+        "neon-xhigh": "gemini-4-neon-xhigh",
+        "gemini-4-neon": "gemini-4-neon-high"
+      }
+    }
+  }
+}

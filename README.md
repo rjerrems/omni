@@ -4,7 +4,7 @@ A zero-dependency Go CLI and agent orchestration plugin for **Claude**, **OpenAI
 
 Omni routes prompts across independent model families with persistent quota/cooldown circuit breakers, non-destructive Git workspace snapshots and rollback, deterministic `--verify` loops, and cross-family adversarial review.
 
-- **Pure Go 1.24 standard library** — zero external Go module dependencies.
+- **Pure Go 1.24 standard library** — zero external Go module, GCP, or cloud-SDK dependencies (core `omni` is a standalone local CLI that invokes installed provider CLIs on `PATH`).
 - **Platforms:** Linux and macOS (Windows is not supported).
 
 ## Key Workflows
@@ -59,7 +59,7 @@ If you only use a subset of providers (for example, `claude` and `codex` without
 }
 ```
 
-Ready-to-copy starter configurations are provided in [`examples/models.json`](examples/models.json) (2-family `claude` + `codex` setup with `agy` disabled) and [`examples/models-single-provider.json`](examples/models-single-provider.json) (single-provider setup). Copy either file to `~/.config/omni/models.json` (or your `OMNI_HOME`) to customize active providers without editing Go code. `omni status` reports resolved CLI paths, `--version` slugs, and missing-CLI hints under `clis`, while skipping probes for `disabled_providers`.
+The [example index](examples/README.md) includes a [Claude and Codex starter](examples/models.json) with `agy` disabled, a [single-provider starter](examples/models-single-provider.json), and a [full schema reference](examples/models-full.json). Copy a model config to `<StateDir>/models.json` to customize active providers. See the [state directory resolution order](#configuration--environment-variables). To inspect the full example directly, run `omni models status --models-file examples/models-full.json`. `omni status` reports resolved CLI paths, `--version` slugs, and missing-CLI hints under `clis`, while skipping probes for `disabled_providers`.
 
 ### 4. Run Your First Workflow
 
@@ -77,6 +77,23 @@ omni refine -C /path/to/repo \
 ```
 
 **Codex `--speed` default:** When `--speed` is omitted, the `codex` adapter defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.2-astra`. Pass `--speed standard` to override with `service_tier="default"` (see [docs/reference.md](docs/reference.md#speed-tiers--model-validation) for per-model support).
+
+## Cloud Backends & GCP Setup
+
+Core `omni` has **zero GCP or cloud-SDK dependencies**—it runs locally using whichever provider CLIs are installed and authenticated on `PATH`. Cloud setup is only needed if you configure a provider CLI (such as `claude`) to route through a cloud backend:
+
+- **Claude Code on Google Cloud Vertex AI (`CLAUDE_CODE_USE_VERTEX=1`):**
+  - **One-time project setup.** Enable billing and use an identity with Service Usage permission `serviceusage.services.enable` to enable the Vertex AI API:
+    ```sh
+    gcloud services enable aiplatform.googleapis.com --project YOUR_PROJECT_ID
+    ```
+    Activate the desired Anthropic Claude partner models in Vertex AI Model Garden. The identity doing the activation needs `roles/consumerprocurement.entitlementManager` or equivalent permissions, and any organization policy restricting service usage must allow the Cloud Commerce Consumer Procurement API (`cloudcommerceconsumerprocurement.googleapis.com`).
+  - **Runtime inference.** Set `ANTHROPIC_VERTEX_PROJECT_ID` to the project ID. Set `CLOUD_ML_REGION` explicitly to a region that serves the enabled Claude model. Claude Code defaults to `us-east5` if it is omitted. Configure Application Default Credentials (ADC) via `gcloud auth application-default login` or `GOOGLE_APPLICATION_CREDENTIALS`. Grant the ADC principal `roles/aiplatform.user` on the Vertex project for `aiplatform.endpoints.predict`.
+- **Claude backend environment variables.** Omni passes through settings for Vertex AI, AWS Bedrock (`CLAUDE_CODE_USE_BEDROCK=1`), and Azure AI Foundry (`CLAUDE_CODE_USE_FOUNDRY=1`) by default. With `OMNI_CLAUDE_SUBSCRIPTION_ONLY=1`, Omni strips variables whose names contain `VERTEX`, `BEDROCK`, or `FOUNDRY`, variables with prefixes `AWS_`, `GOOGLE_`, `GCLOUD_`, `AZURE_`, or `CLOUD_ML_`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` from the `claude` child environment.
+- **`omni research` redirect resolution.** `vertexaisearch.cloud.google.com/grounding-api-redirect/...` links are emitted by `agy`'s built-in Google Search grounding when `agy` runs research discovery (whereas `codex` and `claude` use their own native web search tools). Omni itself does not call Vertex AI Search / Discovery Engine APIs; it only resolves those redirect links via plain outbound HTTPS `HEAD`/`GET` requests without needing a GCP project, ADC, or enabled GCP APIs. Provider calls during research use the selected backend's authentication.
+- **`agy` authentication.** Standard `agy` sign-in requires no Omni-managed GCP project or API setup. Cloud-backed modes such as `AGY_ADC_AUTH=true` have their own GCP project and API prerequisites managed by `agy`.
+
+See [docs/reference.md](docs/reference.md#cloud-backends--gcp-setup) for the full environment pass-through and scrubbing contract.
 
 ## Agent Plugin (`/omni`)
 
@@ -100,7 +117,7 @@ State files (`models.json`, `quota.json`, `experiments.json`, `runs/`, `telemetr
 | `OMNI_EXPERIMENT` | Select or disable (`off` / `none` / `disabled`) `refine` A/B experiments |
 | `OMNI_TELEMETRY` | Set to `off` / `none` / `false` / `0` to disable local telemetry and `telemetry.key` creation |
 | `OMNI_TELEMETRY_PATH` / `OMNI_TELEMETRY_KEY_PATH` | Override local telemetry JSONL path / anonymization HMAC key path |
-| `OMNI_CLAUDE_SUBSCRIPTION_ONLY` | Set to `1` to strip Bedrock/Vertex/Foundry/`ANTHROPIC_BASE_URL` vars when invoking `claude` (`AGENT_RUNNER_CLAUDE_SUBSCRIPTION_ONLY` also supported) |
+| `OMNI_CLAUDE_SUBSCRIPTION_ONLY` | Set to `1` to strip the [cloud-backend and proxy variables listed above](#cloud-backends--gcp-setup) from the `claude` child environment (`AGENT_RUNNER_CLAUDE_SUBSCRIPTION_ONLY` also supported) |
 | `OMNI_CALLER` | Outer harness label recorded in local telemetry |
 | `TOKEN_LEDGER_EVENTS_PATH` / `TOKEN_LEDGER_DISABLE` | Opt-in external token-ledger JSONL spool (`TOKEN_LEDGER_DISABLE=1` disables both ledger and telemetry) |
 
@@ -116,6 +133,7 @@ State files (`models.json`, `quota.json`, `experiments.json`, `runs/`, `telemetr
 ## Documentation
 
 - [docs/reference.md](docs/reference.md) — Complete CLI flags, JSON envelopes, exit codes, workspace snapshot/rollback invariants, and known limitations.
+- [examples/README.md](examples/README.md) — Config and state file index (`models*.json`, `experiments.json`, `quota.json`, `eval/manifest.json`).
 - [plugins/omni/README.md](plugins/omni/README.md) — Agent plugin layout, installation, and skill reference.
 - [SECURITY.md](SECURITY.md) — Vulnerability disclosure and security boundaries.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup, `make check`, and PR standards.

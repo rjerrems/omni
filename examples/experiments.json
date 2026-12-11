@@ -1,0 +1,13 @@
+{
+  "active": {
+    "id": "builder-effort-ab",
+    "version": 1,
+    "subcommands": [
+      "refine"
+    ],
+    "salt": "2026-12-01T00:00:00Z",
+    "started_at": "2026-12-01T00:00:00Z",
+    "expires_at": "2026-12-29T00:00:00Z",
+    "target_per_arm": 150
+  }
+}
