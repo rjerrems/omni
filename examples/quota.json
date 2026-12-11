@@ -1,0 +1,20 @@
+{
+  "entries": {
+    "agy/*": {
+      "error_class": "quota_exhausted",
+      "until": "2026-12-11T15:00:00Z",
+      "failures": 1
+    },
+    "codex/gpt-6.2-sol": {
+      "error_class": "rate_limited",
+      "until": "2026-12-11T14:01:00Z",
+      "failures": 2
+    }
+  },
+  "prefixes": {
+    "claude:5266dab314e8708f17a8f086662e90af41e9ff1a437a2e10f872db7539931edc": {
+      "model": "claude-sonnet-5-5",
+      "until": "2026-12-11T14:05:00Z"
+    }
+  }
+}
