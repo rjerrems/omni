@@ -58,20 +58,43 @@ func CancellationCode(ctx context.Context) int {
 	}
 }
 
+// startWithRetry gives transient inherited write descriptors time to close
+// when concurrent fork/exec calls leave an executable temporarily busy.
+func startWithRetry(ctx context.Context, path string, start func() error, newTimer func(time.Duration) (<-chan time.Time, func())) (int, error) {
+	const maxStartAttempts = 10
+	const maxBackoff = 50 * time.Millisecond
+	backoff := time.Millisecond
+	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return CancellationCode(ctx), context.Cause(ctx)
+		}
+		err := start()
+		if err == nil {
+			return 0, nil
+		}
+		if !errors.Is(err, syscall.ETXTBSY) || attempt == maxStartAttempts {
+			return 127, fmt.Errorf("start %s: %w", path, err)
+		}
+
+		ready, stop := newTimer(backoff)
+		select {
+		case <-ctx.Done():
+		case <-ready:
+		}
+		stop()
+		backoff = min(2*backoff, maxBackoff)
+	}
+}
+
 // Run streams stdin without a shell. Cancellation terminates the entire group,
 // then kills survivors after Grace, even if the group leader has already exited.
 func Run(ctx context.Context, spec Spec) (Result, error) {
 	start := time.Now()
 	result := Result{ReturnCode: -1}
-	if err := ctx.Err(); err != nil {
-		result.ReturnCode = CancellationCode(ctx)
-		return result, context.Cause(ctx)
-	}
 	grace := spec.Grace
 	if grace <= 0 {
 		grace = 250 * time.Millisecond
 	}
-	const maxStartAttempts = 5
 	newCommand := func() (*exec.Cmd, *headTailBuffer, *headTailBuffer) {
 		c := exec.Command(spec.Path, spec.Args...)
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -92,35 +115,21 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 		stdout *headTailBuffer
 		stderr *headTailBuffer
 	)
-	for attempt := 0; attempt < maxStartAttempts; attempt++ {
+	code, err := startWithRetry(ctx, spec.Path, func() error {
 		cmd, stdout, stderr = newCommand()
-		startErr := cmd.Start()
-		if startErr == nil {
-			break
-		}
-		if !errors.Is(startErr, syscall.ETXTBSY) || attempt == maxStartAttempts-1 {
-			result.ReturnCode = 127
-			result.Duration = time.Since(start)
-			return result, fmt.Errorf("start %s: %w", spec.Path, startErr)
-		}
-		timer := time.NewTimer(time.Duration(attempt+1) * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			result.ReturnCode = CancellationCode(ctx)
-			result.Duration = time.Since(start)
-			return result, context.Cause(ctx)
-		case <-timer.C:
-		}
-		if ctx.Err() != nil {
-			result.ReturnCode = CancellationCode(ctx)
-			result.Duration = time.Since(start)
-			return result, context.Cause(ctx)
-		}
+		return cmd.Start()
+	}, func(delay time.Duration) (<-chan time.Time, func()) {
+		timer := time.NewTimer(delay)
+		return timer.C, func() { timer.Stop() }
+	})
+	if err != nil {
+		result.ReturnCode = code
+		result.Duration = time.Since(start)
+		return result, err
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	var err, cleanupErr error
+	var cleanupErr error
 	select {
 	case err = <-done:
 		cleanupErr = cleanup(cmd.Process.Pid, grace)
