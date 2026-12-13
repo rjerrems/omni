@@ -25,6 +25,9 @@ import (
 type Request struct {
 	// Prompt is the user or task prompt delivered to the provider CLI.
 	Prompt string
+	// SystemPrompt optionally overrides the default system prompt. Adapters
+	// that support this override, such as Claude, pass it when non-empty.
+	SystemPrompt string
 	// Model is the target model or alias requested for execution.
 	Model string
 	// RawModel records the caller's unrouted model input before tier/role routing.

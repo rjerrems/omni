@@ -130,6 +130,9 @@ func (c Claude) Execute(ctx context.Context, req Request) Result {
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}
+	if strings.TrimSpace(req.SystemPrompt) != "" {
+		args = append(args, "--system-prompt", req.SystemPrompt)
+	}
 	webSearch := WebSearchEnabled(req.WebSearch)
 	switch {
 	case req.NoFileTools && webSearch:

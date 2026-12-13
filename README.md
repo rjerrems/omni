@@ -76,7 +76,7 @@ omni refine -C /path/to/repo \
   --format report -p "Implement rate limiter backoff with table-driven tests."
 ```
 
-**Codex `--speed` default:** When `--speed` is omitted, the `codex` adapter defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.2-astra`. Pass `--speed standard` to override with `service_tier="default"` (see [docs/reference.md](docs/reference.md#speed-tiers--model-validation) for per-model support).
+**Codex `--speed` default:** When `--speed` is omitted, the `codex` adapter defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.3-astra`. Pass `--speed standard` to override with `service_tier="default"` (see [docs/reference.md](docs/reference.md#speed-tiers--model-validation) for per-model support).
 
 ## Cloud Backends & GCP Setup
 
@@ -97,7 +97,7 @@ See [docs/reference.md](docs/reference.md#cloud-backends--gcp-setup) for the ful
 
 ## Agent Plugin (`/omni`)
 
-The companion agent plugin and skill live in [`plugins/omni/`](plugins/omni/README.md). By default, [`plugins/omni/rules/AGENTS.md`](plugins/omni/rules/AGENTS.md) is **opt-in** (activates when you invoke `/omni` or explicitly request multi-model orchestration). See [`plugins/omni/README.md`](plugins/omni/README.md) for installation and an optional always-on snippet.
+The companion agent plugin and skill live in [`plugins/omni/`](plugins/omni/README.md). To install the Antigravity plugin bundle into `$(AGY_PLUGIN_DIR)` (default `~/.gemini/config/plugins/omni`), run `make install-plugin`. By default, [`plugins/omni/rules/AGENTS.md`](plugins/omni/rules/AGENTS.md) is **opt-in** (activates when you invoke `/omni` or explicitly request multi-model orchestration). See [`plugins/omni/README.md`](plugins/omni/README.md) for installation and an optional always-on snippet.
 
 ## Configuration & Environment Variables
 
@@ -115,6 +115,7 @@ State files (`models.json`, `quota.json`, `experiments.json`, `runs/`, `telemetr
 | `OMNI_RUNS_DIR` | Override persisted `runs/` directory; `off` / `none` disables persistence (`AGENT_RUNNER_RUNS_DIR` also supported) |
 | `OMNI_LOCK_DIR` | Override per-repo advisory `Flock` directory |
 | `OMNI_EXPERIMENT` | Select or disable (`off` / `none` / `disabled`) `refine` A/B experiments |
+| `OMNI_DECISION_MODEL` | Opt-in lite CLI decider (`1`/`true`/`on`/`auto`, `0`/`false`/`off`/`none`, `<provider>`, or `<provider>/<model>`) for `review --dual` semantic dedup and `refine` stall detection (off by default) |
 | `OMNI_TELEMETRY` | Set to `off` / `none` / `false` / `0` to disable local telemetry and `telemetry.key` creation |
 | `OMNI_TELEMETRY_PATH` / `OMNI_TELEMETRY_KEY_PATH` | Override local telemetry JSONL path / anonymization HMAC key path |
 | `OMNI_CLAUDE_SUBSCRIPTION_ONLY` | Set to `1` to strip the [cloud-backend and proxy variables listed above](#cloud-backends--gcp-setup) from the `claude` child environment (`AGENT_RUNNER_CLAUDE_SUBSCRIPTION_ONLY` also supported) |

@@ -18,7 +18,7 @@
     },
     "deep": {
       "claude": "claude-opus-5-5",
-      "codex": "gpt-6.2-astra",
+      "codex": "gpt-6.3-astra",
       "agy": "gemini-4-neon-high"
     }
   },
@@ -88,6 +88,18 @@
       "codex"
     ]
   },
+  "decision_model": {
+    "enabled": false,
+    "providers": [
+      "codex",
+      "claude"
+    ],
+    "models": {
+      "codex": "gpt-6-luna",
+      "claude": "claude-haiku-5-5"
+    },
+    "timeout_seconds": 15
+  },
   "provider_models": {
     "claude": {
       "default_model": "claude-sonnet-5-5",
@@ -131,7 +143,7 @@
         "gpt-6-luna",
         "gpt-6.1-terra",
         "gpt-6.2-sol",
-        "gpt-6.2-astra"
+        "gpt-6.3-astra"
       ],
       "allowed_prefixes": [
         "gpt-",
@@ -140,12 +152,13 @@
       ],
       "role_allowed_prefixes": {
         "critic": [
-          "gpt-6.2-"
+          "gpt-6.2-",
+          "gpt-6.3-"
         ]
       },
       "role_tiers": {
         "review": {
-          "balanced": "gpt-6.2-astra"
+          "balanced": "gpt-6.3-astra"
         }
       },
       "aliases": {
@@ -155,8 +168,8 @@
         "gpt-6-luna": "gpt-6-luna",
         "sol": "gpt-6.2-sol",
         "gpt-6.2-sol": "gpt-6.2-sol",
-        "astra": "gpt-6.2-astra",
-        "gpt-6.2-astra": "gpt-6.2-astra"
+        "astra": "gpt-6.3-astra",
+        "gpt-6.3-astra": "gpt-6.3-astra"
       }
     },
     "agy": {

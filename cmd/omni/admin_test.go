@@ -1209,3 +1209,34 @@ func TestModelsSyncClaudeAllowedModelsAndDefaultPrefixRoundTrip(t *testing.T) {
 		t.Errorf("ResolveClaudeModelWithConfig(claude-sonnet-5-5) unexpected error: %v", err)
 	}
 }
+
+func TestModelsDecisionConfigStatusAndForceSync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	contents := `{
+		"decision_model":{"enabled":true,"providers":["agy","claude"],"models":{"agy":"gemini-4-hydrogen-low"},"timeout_seconds":9}
+	}`
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := &provider.DecisionModelConfig{
+		Enabled: true, Providers: []string{"agy", "claude"},
+		Models: map[string]string{"agy": "gemini-4-hydrogen-low"}, TimeoutSeconds: 9,
+	}
+	for _, args := range [][]string{{"models", "status"}, {"models", "sync"}, {"models", "sync", "--force"}, {"models", "status"}} {
+		code, stdout, stderr := cli(t, append(args, "--models-file", path)...)
+		if code != 0 {
+			t.Fatalf("%v exit = %d: %s%s", args, code, stdout, stderr)
+		}
+		var got provider.ModelConfig
+		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.DecisionModel, want) {
+			t.Fatalf("%v decision config = %+v, want %+v", args, got.DecisionModel, want)
+		}
+	}
+	reloaded, err := provider.LoadModelConfig(path)
+	if err != nil || !reflect.DeepEqual(reloaded.DecisionModel, want) {
+		t.Fatalf("reloaded decision config = %+v, err = %v", reloaded.DecisionModel, err)
+	}
+}

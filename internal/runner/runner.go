@@ -637,39 +637,9 @@ func (r *Runner) attempt(ctx context.Context, req Request, candidate router.Cand
 		attemptCtx, cancel = context.WithTimeout(ctx, req.PhaseTimeout)
 		defer cancel()
 	}
-	executor := r.Providers[candidate.Provider]
+	executor := executorWithConfig(r.Providers[candidate.Provider], r.modelConfig())
 	if executor == nil {
 		return provider.Result{ReturnCode: 127, Error: &provider.Error{Class: quota.AuthOrBinaryError, Err: fmt.Errorf("provider binary adapter unavailable")}}, false
-	}
-	cfg := r.modelConfig()
-	switch adapter := executor.(type) {
-	case provider.Claude:
-		adapter.Config = cfg
-		executor = adapter
-	case *provider.Claude:
-		if adapter != nil {
-			copied := *adapter
-			copied.Config = cfg
-			executor = &copied
-		}
-	case provider.Codex:
-		adapter.Config = cfg
-		executor = adapter
-	case *provider.Codex:
-		if adapter != nil {
-			copied := *adapter
-			copied.Config = cfg
-			executor = &copied
-		}
-	case provider.AGY:
-		adapter.Config = cfg
-		executor = adapter
-	case *provider.AGY:
-		if adapter != nil {
-			copied := *adapter
-			copied.Config = cfg
-			executor = &copied
-		}
 	}
 	rawModel := req.Model
 	if req.rawModel != nil {
@@ -698,6 +668,42 @@ func (r *Runner) attempt(ctx context.Context, req Request, candidate router.Cand
 		timedOut = true
 	}
 	return result, timedOut
+}
+
+func executorWithConfig(executor Executor, cfg *provider.ModelConfig) Executor {
+	switch adapter := executor.(type) {
+	case provider.Claude:
+		adapter.Config = cfg
+		executor = adapter
+	case *provider.Claude:
+		if adapter == nil {
+			return nil
+		}
+		copied := *adapter
+		copied.Config = cfg
+		executor = &copied
+	case provider.Codex:
+		adapter.Config = cfg
+		executor = adapter
+	case *provider.Codex:
+		if adapter == nil {
+			return nil
+		}
+		copied := *adapter
+		copied.Config = cfg
+		executor = &copied
+	case provider.AGY:
+		adapter.Config = cfg
+		executor = adapter
+	case *provider.AGY:
+		if adapter == nil {
+			return nil
+		}
+		copied := *adapter
+		copied.Config = cfg
+		executor = &copied
+	}
+	return executor
 }
 
 func beforeAttempt(ctx context.Context, _ Request, w *workspace.Workspace) (workspace.Snapshot, error) {

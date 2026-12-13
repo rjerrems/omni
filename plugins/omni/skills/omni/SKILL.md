@@ -32,6 +32,18 @@ Drives `omni` (resolved on `PATH`) across enabled provider families (`claude`, `
 - `run` (`claude`, `codex`, `agy`): Single prompt with failover, optional `--schema` and `--max-tokens`.
 - `route` / admin: `route --role ...`, `status`, `models status|sync`, `quota status|reset`, `runs list|show`, `experiment status|start|stop`, `telemetry report`, `version`.
 
+### Workflow & Tier Decision Matrix
+
+| Task Shape | Recommended Invocation | Notes |
+|---|---|---|
+| Mechanical / single-file edit (typo, rename, small doc/config tweak, trivial test) | `refine --tier fast` | Omit `--model`/`--builder-effort`. |
+| Routine feature, bug fix, or scoped refactor (1–3 files, clear tests) | `refine` | Omit `--tier`, `--model`, `--builder-effort` (default `balanced`, auto-pairing, A/B per G9). |
+| High-stakes slice (concurrency, auth/security, public API/contract, persistence/rollback, multi-package) | `refine --critic-tier deep` | Add `--tier deep` only if implementation needs deep reasoning; omit `--model`/`--builder-effort`. |
+| Architecture decision, trade-off analysis, or live external lookup | `dual --synthesize` or `research` | `dual --synthesize` for design/trade-offs; `research` for live web (`--tier deep` for high stakes). |
+| Holistic diff audit (multi-slice chain ≥2 slices, or pre-commit check) | `review --git-diff --tier deep --author <dominant-builder>` | Add `--dual` for highest-stakes audits. |
+
+> **Optional decider:** `OMNI_DECISION_MODEL` (or `decision_model` in `models.json`) optionally enables a fail-open lite CLI decider (`codex/gpt-6-luna` → `claude/claude-haiku-5-5`) for in-flight `review --dual` semantic deduplication and `refine` stall detection (off by default).
+
 ## 3. Core Flags Summary
 
 Boolean flags require `--flag=false`. Full parsing rules live in [routing-and-failover.md](references/routing-and-failover.md) §8.

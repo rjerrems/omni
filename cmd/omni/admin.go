@@ -502,10 +502,15 @@ func loadForcedModelsConfig(path string, cfg provider.ModelConfig) (provider.Mod
 		PairingPreference     map[string][]string                  `json:"pairing_preference"`
 		BalanceRoles          []string                             `json:"balance_roles"`
 		RoleFallbackProviders map[string][]string                  `json:"role_fallback_providers"`
+		DecisionModel         *provider.DecisionModelConfig        `json:"decision_model"`
 	}
 	if err := json.Unmarshal(data, &existing); err != nil {
 		return provider.ModelConfig{}, fmt.Errorf("decode model config %q: %w", path, err)
 	}
+	if err := existing.DecisionModel.Validate(); err != nil {
+		return provider.ModelConfig{}, err
+	}
+	cfg.DecisionModel = existing.DecisionModel
 	cfg.DisabledProviders = provider.NormalizeProviders(existing.DisabledProviders)
 	cfg.RoutingPriors = existing.RoutingPriors
 	cfg.PairingPreference = existing.PairingPreference
@@ -561,6 +566,7 @@ type persistedModelConfig struct {
 	PairingPreference     *map[string][]string                    `json:"pairing_preference,omitempty"`
 	BalanceRoles          *[]string                               `json:"balance_roles,omitempty"`
 	RoleFallbackProviders *map[string][]string                    `json:"role_fallback_providers,omitempty"`
+	DecisionModel         *provider.DecisionModelConfig           `json:"decision_model,omitempty"`
 }
 
 type persistedRoleConfig struct {
@@ -592,6 +598,7 @@ func modelConfigJSON(defaults, cfg provider.ModelConfig, full bool) persistedMod
 		DisabledProviders: cfg.DisabledProviders,
 		Tiers:             make(map[string]map[string]string),
 		ProviderModels:    make(map[string]persistedProviderModelConfig),
+		DecisionModel:     cfg.DecisionModel,
 	}
 	if cfg.RoutingPriors != nil {
 		out.RoutingPriors = &cfg.RoutingPriors

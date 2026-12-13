@@ -221,7 +221,7 @@ func parseCodexStdout(stdout string) codexStdout {
 	return out
 }
 
-var codexEfforts = map[string]bool{"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true}
+var codexEfforts = map[string]bool{"none": true, "minimal": true, "low": true, "medium": true, "high": true, "xhigh": true}
 
 // normalizeCodexEffort maps "max" to "xhigh" and rejects unsupported values.
 func normalizeCodexEffort(effort string) (string, error) {
@@ -250,7 +250,7 @@ func (c Codex) Execute(ctx context.Context, req Request) (result Result) {
 	}
 	switch serviceTier {
 	case "":
-		if model == "gpt-6.2-sol" || model == "gpt-6.2-astra" {
+		if model == "gpt-6.2-sol" || model == "gpt-6.3-astra" || model == "gpt-6.2-astra" {
 			serviceTier = "ultrafast"
 		}
 	case "standard":
