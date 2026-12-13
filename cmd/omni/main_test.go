@@ -36,6 +36,7 @@ func TestMain(m *testing.M) {
 		"OMNI_TELEMETRY", "AGENT_RUNNER_TELEMETRY",
 		"OMNI_TELEMETRY_PATH", "OMNI_TELEMETRY_KEY_PATH", "TOKEN_LEDGER_EVENTS_PATH",
 		"OMNI_EVAL_CANARY", "AGENT_RUNNER_EVAL_CANARY",
+		"OMNI_DECISION_MODEL",
 	} {
 		if err := os.Unsetenv(key); err != nil {
 			fmt.Fprintf(os.Stderr, "clear test environment variable %s: %v\n", key, err)

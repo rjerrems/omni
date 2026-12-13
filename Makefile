@@ -99,6 +99,11 @@ install-plugin:
 			echo "error: unsafe AGY_PLUGIN_DIR (inside source bundle): '$$dest'" >&2; \
 			exit 1 ;; \
 	esac; \
+	case "$$src_phys" in \
+		"$$dest_phys"/*) \
+			echo "error: unsafe AGY_PLUGIN_DIR (ancestor of source bundle): '$$dest'" >&2; \
+			exit 1 ;; \
+	esac; \
 	mkdir -p "$$dest_phys"; \
 	rm -rf "$$dest_phys/rules" "$$dest_phys/skills"; \
 	cp -R "plugins/omni/." "$$dest_phys/"

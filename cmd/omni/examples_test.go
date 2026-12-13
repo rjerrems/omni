@@ -235,6 +235,26 @@ func TestExamplesModelConfigs(t *testing.T) {
 				}
 
 				now := time.Unix(0, 0)
+				for _, tc := range []struct{ tier, model string }{
+					{"balanced", "gpt-6.2-sol"},
+					{"deep", "gpt-6.3-astra"},
+				} {
+					candidates, err := router.Candidates(router.Task{}, router.Options{
+						Role:   "critic",
+						Tier:   tc.tier,
+						Config: &cfg,
+					}, quota.State{}, now)
+					if err != nil {
+						t.Errorf("Candidates(critic, %s): %v", tc.tier, err)
+						continue
+					}
+					if !slices.ContainsFunc(candidates, func(c router.Candidate) bool {
+						return c.Provider == "codex" && c.Model == tc.model
+					}) {
+						t.Errorf("Candidates(critic, %s) = %+v, want codex/%s among candidates", tc.tier, candidates, tc.model)
+					}
+				}
+
 				cooldown := quota.Entry{Class: quota.QuotaExhausted, Until: now.Add(time.Minute), Failures: 1}
 				state := quota.State{Entries: map[string]quota.Entry{
 					"claude/*": cooldown,

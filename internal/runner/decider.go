@@ -149,8 +149,12 @@ func (r *Runner) decide(ctx context.Context, cfg *provider.ModelConfig, req Requ
 		model := options.Models[name]
 		executor := r.Providers[name]
 		if executor == nil || !slices.Contains(enabledProviders, name) || cfg.IsDisabled(name) || model == "" ||
-			slices.ContainsFunc(req.Exclude, func(p string) bool { return strings.EqualFold(strings.TrimSpace(p), name) }) ||
-			state.Blocked(name, strings.ToLower(model), time.Now()) {
+			slices.ContainsFunc(req.Exclude, func(p string) bool { return strings.EqualFold(strings.TrimSpace(p), name) }) {
+			continue
+		}
+		// The scoped allowlist below authorizes decision models independently of the main allowlist.
+		model, _, _ = cfg.ResolveProviderModel(name, model, "")
+		if model == "" || state.Blocked(name, model, time.Now()) {
 			continue
 		}
 		// Grant the exact decision model to this adapter copy alone.

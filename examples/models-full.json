@@ -152,7 +152,8 @@
       ],
       "role_allowed_prefixes": {
         "critic": [
-          "gpt-6.2-"
+          "gpt-6.2-",
+          "gpt-6.3-"
         ]
       },
       "role_tiers": {

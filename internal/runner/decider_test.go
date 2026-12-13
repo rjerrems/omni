@@ -16,6 +16,14 @@ import (
 	"github.com/rjerrems/omni/internal/quota"
 )
 
+func TestMain(m *testing.M) {
+	if err := os.Unsetenv(decisionEnv); err != nil {
+		fmt.Fprintf(os.Stderr, "clear test environment variable %s: %v\n", decisionEnv, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
 func TestDeciderEnvironment(t *testing.T) {
 	configured := &provider.DecisionModelConfig{
 		Enabled: true, Providers: []string{" AGY "},
@@ -71,6 +79,52 @@ func TestDeciderEnvironment(t *testing.T) {
 				t.Fatalf("calls = %d, findings = %+v, warnings = %v", calls, got, out.Warnings)
 			}
 		})
+	}
+}
+
+func TestDeciderResolvesModelAlias(t *testing.T) {
+	t.Setenv(decisionEnv, "claude/haiku")
+	cfg := provider.DefaultModelConfig()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-claude")
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+[ "$4" = "--model" ] && [ "$5" = "claude-haiku-5-5" ] || exit 1
+cat >/dev/null
+printf '%s\n' '{"structured_output":{"matches":[]},"modelUsage":{"claude-haiku-5-5":{"inputTokens":3,"outputTokens":1}}}'
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Providers: map[string]Executor{
+		"claude": provider.Claude{Command: provider.Command{Path: bin}},
+	}}
+	var out Response
+	var answer any
+	if !r.decide(context.Background(), &cfg, Request{Dir: dir}, &out, "Match findings.", matchFindingsSchema, &answer) || out.TokensUsed != 4 {
+		t.Fatalf("expected audited Claude decision with 4 tokens, got %d tokens and warnings %v", out.TokensUsed, out.Warnings)
+	}
+}
+
+func TestDeciderChecksCanonicalModelCooldown(t *testing.T) {
+	t.Setenv(decisionEnv, "claude/haiku")
+	ctx := context.Background()
+	cfg := provider.DefaultModelConfig()
+	store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+	if err := store.Record(ctx, "claude", "claude-haiku-5-5", quota.RateLimited, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Store: store, Providers: map[string]Executor{
+		"claude": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+			t.Fatalf("executed Claude model %q during canonical model cooldown", req.Model)
+			return provider.Result{}
+		}),
+	}}
+	var out Response
+	var answer any
+	if r.decide(ctx, &cfg, Request{}, &out, "Match findings.", matchFindingsSchema, &answer) {
+		t.Fatal("expected deterministic fallback during canonical model cooldown")
+	}
+	if want := []string{"decision model fallback: no eligible providers"}; !reflect.DeepEqual(out.Warnings, want) {
+		t.Errorf("warnings = %v, want %v", out.Warnings, want)
 	}
 }
 
