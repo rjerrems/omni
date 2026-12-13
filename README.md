@@ -1,6 +1,12 @@
 # Omni
 
-A zero-dependency Go CLI and agent orchestration plugin for **Claude**, **OpenAI Codex**, and **Antigravity (`agy`)**.
+A zero-dependency Go CLI and companion agent skill for **Claude**, **OpenAI Codex**, and **Antigravity (`agy`)**.
+
+> **Designed for coding agents, not humans:** `omni` is a machine-first orchestration CLI meant to be invoked autonomously by a host coding agent (such as Antigravity, Claude Code, Codex, or any Agent Skills harness), not typed directly by a human as a day-to-day interactive tool.
+>
+> **CLI + Skill are designed to be used together:** Install both the `omni` binary and the companion skill ([`plugins/omni/skills/omni/SKILL.md`](plugins/omni/skills/omni/SKILL.md)).
+> - **The CLI (`omni`)** enforces deterministic execution contracts: cross-family routing, persistent quota/cooldown circuit breakers, non-destructive Git workspace snapshots and rollback, advisory per-repo locking, `--verify` loops, structured envelopes, and local telemetry/outcome tagging.
+> - **The skill (`SKILL.md`)** is the host agent's operating manual: how to select workflows and tiers, fence task scopes, interpret exit codes and worktree state, recover from failures, and report `Run ID`s for human blind outcome tagging (running `omni runs tag` only when the user requests or confirms the ground-truth outcome).
 
 Omni routes prompts across independent model families with persistent quota/cooldown circuit breakers, non-destructive Git workspace snapshots and rollback, deterministic `--verify` loops, and cross-family adversarial review.
 
@@ -26,21 +32,35 @@ Omni routes prompts across independent model families with persistent quota/cool
   - `codex` (OpenAI Codex CLI)
   - `agy` (Antigravity CLI)
 
-### 2. Install
+### 2. Install the CLI and Companion Skill
 
-```sh
-go install github.com/rjerrems/omni/cmd/omni@latest
-```
+Install **both** the `omni` binary and its companion skill/plugin so your host coding agent knows how to drive it:
 
-Or build from source:
+1. **Install the `omni` binary on your `PATH`:**
 
-```sh
-git clone https://github.com/rjerrems/omni.git
-cd omni
-make install             # installs omni and omni-eval to ~/.local/bin
-# Or override destination:
-make install BINDIR=/usr/local/bin
-```
+   ```sh
+   go install github.com/rjerrems/omni/cmd/omni@latest
+   ```
+
+   Or build from source:
+
+   ```sh
+   git clone https://github.com/rjerrems/omni.git
+   cd omni
+   make install             # installs omni and omni-eval to ~/.local/bin
+   # Or override destination:
+   make install BINDIR=/usr/local/bin
+   ```
+
+2. **Install the companion skill / plugin:**
+
+   - **Antigravity:** From a local checkout, install the plugin bundle (`plugin.json` + `rules/AGENTS.md` + `skills/omni/SKILL.md` + `references/`) into `$(AGY_PLUGIN_DIR)` (default `~/.gemini/config/plugins/omni`):
+
+     ```sh
+     make install-plugin
+     ```
+
+   - **Other Agent Skills harnesses (Claude Code, Codex, etc.):** Load [`plugins/omni/skills/omni/SKILL.md`](plugins/omni/skills/omni/SKILL.md) (and its sibling `references/` directory) in your harness's skills configuration. See [`plugins/omni/README.md`](plugins/omni/README.md) for details and an optional always-on rule snippet.
 
 ### 3. Verify Local Setup
 
@@ -61,17 +81,22 @@ If you only use a subset of providers (for example, `claude` and `codex` without
 
 The [example index](examples/README.md) includes a [Claude and Codex starter](examples/models.json) with `agy` disabled, a [single-provider starter](examples/models-single-provider.json), and a [full schema reference](examples/models-full.json). Copy a model config to `<StateDir>/models.json` to customize active providers. See the [state directory resolution order](#configuration--environment-variables). To inspect the full example directly, run `omni models status --models-file examples/models-full.json`. `omni status` reports resolved CLI paths, `--version` slugs, and missing-CLI hints under `clis`, while skipping probes for `disabled_providers`.
 
-### 4. Run Your First Workflow
+### 4. Drive `omni` Through Your Coding Agent
+
+In normal use, you prompt your host coding agent (for example, with `/omni ...` in Antigravity or via the opt-in always-on rule in [`plugins/omni/README.md`](plugins/omni/README.md#opting-into-always-on-orchestration)), and the agent reads `SKILL.md` to construct, run, and recover `omni` invocations autonomously—and reports the `Run ID` for human blind outcome tagging (running `omni runs tag` only when you request it or confirm the ground-truth outcome, never self-tagging `checked_clean` or `critic_ok`).
+
+The direct CLI commands below illustrate what the agent invokes under the hood (`omni run` and `omni review` are safe read-only manual smoke tests; `omni refine` is a write-capable example—use a disposable Git checkout if running it manually):
 
 ```sh
-# Single prompt with failover
+# Read-only smoke test: single prompt with failover
 omni run --format report -p "Explain Go's sync.Once semantics."
 
-# Read-only cross-family review of uncommitted Git changes
+# Read-only smoke test: cross-family review of uncommitted Git changes
 omni review -C /path/to/repo --git-diff --format report -p "Review for correctness and edge cases."
 
-# Build + verify + orthogonal critic loop
-omni refine -C /path/to/repo \
+# Write-capable example (modifies the target worktree; use a disposable Git checkout if testing manually):
+# build + verify + orthogonal critic loop
+omni refine -C /path/to/disposable-repo \
   --verify "gofmt -w ./pkg && go vet ./pkg/... && go test -race ./pkg/..." \
   --format report -p "Implement rate limiter backoff with table-driven tests."
 ```
@@ -95,9 +120,14 @@ Core `omni` has **zero GCP or cloud-SDK dependencies**—it runs locally using w
 
 See [docs/reference.md](docs/reference.md#cloud-backends--gcp-setup) for the full environment pass-through and scrubbing contract.
 
-## Agent Plugin (`/omni`)
+## Companion Skill & Agent Plugin (`/omni`)
 
-The companion agent plugin and skill live in [`plugins/omni/`](plugins/omni/README.md). To install the Antigravity plugin bundle into `$(AGY_PLUGIN_DIR)` (default `~/.gemini/config/plugins/omni`), run `make install-plugin`. By default, [`plugins/omni/rules/AGENTS.md`](plugins/omni/rules/AGENTS.md) is **opt-in** (activates when you invoke `/omni` or explicitly request multi-model orchestration). See [`plugins/omni/README.md`](plugins/omni/README.md) for installation and an optional always-on snippet.
+The companion skill and Antigravity plugin bundle live in [`plugins/omni/`](plugins/omni/README.md); the `omni` CLI itself is built from `cmd/omni` (see [Install](#2-install-the-cli-and-companion-skill)):
+
+- **Antigravity:** Run `make install-plugin` from a local checkout to keep `$(AGY_PLUGIN_DIR)` (default `~/.gemini/config/plugins/omni`) in sync. By default, [`plugins/omni/rules/AGENTS.md`](plugins/omni/rules/AGENTS.md) is **opt-in**—it activates when you invoke `/omni` or explicitly request multi-model orchestration.
+- **Standalone Agent Skills harnesses:** Point your harness at [`plugins/omni/skills/omni/SKILL.md`](plugins/omni/skills/omni/SKILL.md) (with its sibling [`references/`](plugins/omni/skills/omni/references/) directory) so the agent follows the same guardrails, workflow/tier selection, exit-code recovery, and human blind outcome tagging policy.
+
+See [`plugins/omni/README.md`](plugins/omni/README.md) for the full directory layout, state files, and an optional always-on rule snippet.
 
 ## Configuration & Environment Variables
 
@@ -142,10 +172,11 @@ State files (`models.json`, `quota.json`, `experiments.json`, `runs/`, `telemetr
 ## Build & Verify
 
 ```sh
-make build    # go build ./... + bin/omni + bin/omni-eval
-make test     # go test -v ./...
-make check    # test + go vet ./... + go test -race ./...
-make install  # install bin/omni and bin/omni-eval into $(BINDIR) (default ~/.local/bin)
+make build           # go build ./... + bin/omni + bin/omni-eval
+make test            # go test -v ./...
+make check           # test + go vet ./... + go test -race ./...
+make install         # install bin/omni and bin/omni-eval into $(BINDIR) (default ~/.local/bin)
+make install-plugin  # install Antigravity plugin bundle into $(AGY_PLUGIN_DIR) (default ~/.gemini/config/plugins/omni)
 ```
 
 ## License
