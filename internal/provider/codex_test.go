@@ -227,7 +227,8 @@ func TestCodexModelAlias(t *testing.T) {
 		{"gpt-6-luna", "gpt-6-luna"},
 		{"sol", "gpt-6.2-sol"},
 		{"gpt-6.2-sol", "gpt-6.2-sol"},
-		{"astra", "gpt-6.2-astra"},
+		{"astra", "gpt-6.3-astra"},
+		{"gpt-6.3-astra", "gpt-6.3-astra"},
 		{"gpt-6.2-astra", "gpt-6.2-astra"},
 		{"gpt-6.1-sol", "gpt-6.1-sol"},
 		{"gpt-6-astra", "gpt-6-astra"},
@@ -273,7 +274,7 @@ func TestCodexModelAllowlist(t *testing.T) {
 		}{
 			{model: "", want: "gpt-6.2-sol", valid: true},
 			{model: "gpt-6.2-sol", want: "gpt-6.2-sol", valid: true},
-			{model: "GPT-6.2-Astra", want: "gpt-6.2-astra", valid: true},
+			{model: "GPT-6.3-Astra", want: "gpt-6.3-astra", valid: true},
 			{model: "gpt-6.1-sol", want: "gpt-6.1-sol", valid: true},
 			{model: "GPT-6-Astra", want: "gpt-6-astra", valid: true},
 			{model: "o3", want: "o3", valid: true},
@@ -496,7 +497,7 @@ func TestCodexFlagsAndEffort(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := tc.req
-			req.Prompt, req.Model = "x", "gpt-6.2-astra"
+			req.Prompt, req.Model = "x", "gpt-6.3-astra"
 			got := (Codex{Command: fakeCommand(t, codexArgsScript)}).Execute(context.Background(), req)
 			if got.Error != nil {
 				t.Fatalf("Execute() failed: %v", got.Error)
@@ -526,13 +527,13 @@ func TestCodexServiceTier(t *testing.T) {
 		{"sol model", "gpt-6.2-sol", " \t", "ultrafast"},
 		{"astra alias", "astra", "", "ultrafast"},
 		{"astra mixed case", "GPT-6.2-Astra", " \t", "ultrafast"},
-		{"astra model", "gpt-6.2-astra", "", "ultrafast"},
+		{"astra model", "gpt-6.3-astra", "", "ultrafast"},
 		{"sol standard", "gpt-6.2-sol", " Standard ", "default"},
 		{"sol fast", "gpt-6.2-sol", "FAST", "fast"},
 		{"sol ultrafast", "gpt-6.2-sol", "ultrafast", "ultrafast"},
-		{"astra standard", "gpt-6.2-astra", " Standard ", "default"},
-		{"astra fast", "gpt-6.2-astra", "FAST", "fast"},
-		{"astra ultrafast", "gpt-6.2-astra", "ultrafast", "ultrafast"},
+		{"astra standard", "gpt-6.3-astra", " Standard ", "default"},
+		{"astra fast", "gpt-6.3-astra", "FAST", "fast"},
+		{"astra ultrafast", "gpt-6.3-astra", "ultrafast", "ultrafast"},
 		{"luna omits tier", "gpt-6-luna", "", ""},
 		{"terra omits tier", "gpt-6.1-terra", "", ""},
 		{"older sol omits tier", "gpt-6.1-sol", "", ""},

@@ -126,7 +126,7 @@ func DefaultModelConfig() ModelConfig {
 			},
 			"deep": {
 				"claude": "claude-opus-5-5",
-				"codex":  "gpt-6.2-astra",
+				"codex":  "gpt-6.3-astra",
 				"agy":    "gemini-4-neon-high",
 			},
 		},
@@ -189,7 +189,8 @@ func DefaultModelConfig() ModelConfig {
 					"gpt-6-luna":    "gpt-6-luna",
 					"sol":           "gpt-6.2-sol",
 					"gpt-6.2-sol":   "gpt-6.2-sol",
-					"astra":         "gpt-6.2-astra",
+					"astra":         "gpt-6.3-astra",
+					"gpt-6.3-astra": "gpt-6.3-astra",
 					"gpt-6.2-astra": "gpt-6.2-astra",
 				},
 			},

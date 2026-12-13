@@ -250,7 +250,7 @@ func (c Codex) Execute(ctx context.Context, req Request) (result Result) {
 	}
 	switch serviceTier {
 	case "":
-		if model == "gpt-6.2-sol" || model == "gpt-6.2-astra" {
+		if model == "gpt-6.2-sol" || model == "gpt-6.3-astra" || model == "gpt-6.2-astra" {
 			serviceTier = "ultrafast"
 		}
 	case "standard":

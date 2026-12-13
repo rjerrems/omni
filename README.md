@@ -76,7 +76,7 @@ omni refine -C /path/to/repo \
   --format report -p "Implement rate limiter backoff with table-driven tests."
 ```
 
-**Codex `--speed` default:** When `--speed` is omitted, the `codex` adapter defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.2-astra`. Pass `--speed standard` to override with `service_tier="default"` (see [docs/reference.md](docs/reference.md#speed-tiers--model-validation) for per-model support).
+**Codex `--speed` default:** When `--speed` is omitted, the `codex` adapter defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.3-astra`. Pass `--speed standard` to override with `service_tier="default"` (see [docs/reference.md](docs/reference.md#speed-tiers--model-validation) for per-model support).
 
 ## Cloud Backends & GCP Setup
 

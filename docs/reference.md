@@ -67,7 +67,7 @@ omni <command> [options] [prompt]
 ## Speed Tiers & Model Validation
 
 - **`--speed` (`standard`, `fast`, `ultrafast`):**
-  - **Codex (`internal/provider/codex.go`):** When `--speed` is omitted (`""`), Codex automatically sets `-c service_tier="ultrafast"` for `gpt-6.2-sol` and `gpt-6.2-astra`. Passing `--speed standard` overrides this with `-c service_tier="default"`. Models `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `--speed ultrafast` with a contract error (exit `2`). `--speed fast` passes `-c service_tier="fast"`.
+  - **Codex (`internal/provider/codex.go`):** When `--speed` is omitted (`""`), Codex automatically sets `-c service_tier="ultrafast"` for `gpt-6.2-sol` and `gpt-6.3-astra`. Passing `--speed standard` overrides this with `-c service_tier="default"`. Models `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `--speed ultrafast` with a contract error (exit `2`). `--speed fast` passes `-c service_tier="fast"`.
   - **Claude & AGY:** Accept omitted or `--speed standard`; `--speed fast` and `--speed ultrafast` return a contract error (exit `2`).
 - **Claude `claude-*` prefix validation (`internal/provider/models.go`, `claude.go`):** Built-in defaults configure Claude with `default_model: "claude-sonnet-5-5"`, shorthand aliases (`sonnet`, `opus`, `haiku`), and `allowed_prefixes: ["claude-"]` (instead of an exact allowlist). Any valid `claude-*` identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`; error messages are derived from the active allowlist (e.g., `only claude-* models are allowed`). `approvedUsageModel` audits `modelUsage` keys against the active allowlist/prefixes, stripping one optional trailing `-YYYYMMDD` date suffix.
 

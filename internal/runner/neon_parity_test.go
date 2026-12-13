@@ -63,8 +63,8 @@ func TestReviewNeonDeepAndExplicitParity(t *testing.T) {
 		if !hasCodex {
 			t.Fatalf("expected codex report, got reports: %+v", got.Reports)
 		}
-		if codexRep.Model != "gpt-6.2-astra" {
-			t.Errorf("expected codex model gpt-6.2-astra, got %s", codexRep.Model)
+		if codexRep.Model != "gpt-6.3-astra" {
+			t.Errorf("expected codex model gpt-6.3-astra, got %s", codexRep.Model)
 		}
 
 		agyRep, hasAGY := reportsByProvider["agy"]
@@ -249,8 +249,8 @@ func TestDualNeonDeepBranchesAndSynthesis(t *testing.T) {
 		if !hasCodex {
 			t.Fatalf("expected codex branch, got results: %+v", got.Results)
 		}
-		if codexBranch.Model != "gpt-6.2-astra" {
-			t.Errorf("expected codex model gpt-6.2-astra, got %s", codexBranch.Model)
+		if codexBranch.Model != "gpt-6.3-astra" {
+			t.Errorf("expected codex model gpt-6.3-astra, got %s", codexBranch.Model)
 		}
 
 		if got.Synthesis == nil {
@@ -304,8 +304,8 @@ func TestDualNeonDeepBranchesAndSynthesis(t *testing.T) {
 		if !hasCodex {
 			t.Fatalf("expected codex branch, got results: %+v", got.Results)
 		}
-		if codexBranch.Model != "gpt-6.2-astra" {
-			t.Errorf("expected codex model gpt-6.2-astra, got %s", codexBranch.Model)
+		if codexBranch.Model != "gpt-6.3-astra" {
+			t.Errorf("expected codex model gpt-6.3-astra, got %s", codexBranch.Model)
 		}
 
 		agyBranch, hasAGY := branchByProvider["agy"]

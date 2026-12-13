@@ -43,7 +43,7 @@ func addCommonFlags(fs *flag.FlagSet, req *runner.Request, opts commonFlagOpts) 
 	fs.StringVar(&req.Effort, "effort", "", "reasoning effort: low, medium, high, xhigh, max")
 	fs.StringVar(&req.Effort, "e", "", "alias for --effort")
 	if fs.Name() != "route" {
-		fs.StringVar(&req.Speed, "speed", "", "service tier: standard, fast, ultrafast (Codex gpt-6.2-sol and gpt-6.2-astra default to ultrafast)")
+		fs.StringVar(&req.Speed, "speed", "", "service tier: standard, fast, ultrafast (Codex gpt-6.2-sol and gpt-6.3-astra default to ultrafast)")
 	}
 	fs.StringVar(&req.Sandbox, "sandbox", opts.defaultSandbox, "read-only, workspace-write, danger-full-access")
 	fs.StringVar(&req.Sandbox, "s", opts.defaultSandbox, "alias for --sandbox")

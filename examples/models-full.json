@@ -18,7 +18,7 @@
     },
     "deep": {
       "claude": "claude-opus-5-5",
-      "codex": "gpt-6.2-astra",
+      "codex": "gpt-6.3-astra",
       "agy": "gemini-4-neon-high"
     }
   },
@@ -143,7 +143,7 @@
         "gpt-6-luna",
         "gpt-6.1-terra",
         "gpt-6.2-sol",
-        "gpt-6.2-astra"
+        "gpt-6.3-astra"
       ],
       "allowed_prefixes": [
         "gpt-",
@@ -157,7 +157,7 @@
       },
       "role_tiers": {
         "review": {
-          "balanced": "gpt-6.2-astra"
+          "balanced": "gpt-6.3-astra"
         }
       },
       "aliases": {
@@ -167,8 +167,8 @@
         "gpt-6-luna": "gpt-6-luna",
         "sol": "gpt-6.2-sol",
         "gpt-6.2-sol": "gpt-6.2-sol",
-        "astra": "gpt-6.2-astra",
-        "gpt-6.2-astra": "gpt-6.2-astra"
+        "astra": "gpt-6.3-astra",
+        "gpt-6.3-astra": "gpt-6.3-astra"
       }
     },
     "agy": {

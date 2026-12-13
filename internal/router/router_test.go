@@ -63,7 +63,7 @@ func TestCodingTierPreference(t *testing.T) {
 		tier, firstProvider, firstModel, secondProvider, secondModel string
 	}{
 		{"balanced", "claude", "claude-sonnet-5-5", "codex", "gpt-6.2-sol"},
-		{"deep", "codex", "gpt-6.2-astra", "claude", "claude-opus-5-5"},
+		{"deep", "codex", "gpt-6.3-astra", "claude", "claude-opus-5-5"},
 		{"fast", "codex", "gpt-6-luna", "claude", "claude-haiku-5-5"},
 	} {
 		t.Run(tc.tier, func(t *testing.T) {

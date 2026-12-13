@@ -8,7 +8,7 @@ Authoritative source reference for `omni`: model configuration, default provider
 
 `omni` routes across three provider families (resolved from `PATH` as `claude`, `codex`, and `agy`):
 - **Claude (`claude`)**: built-in default `claude-sonnet-5-5`, aliases `sonnet`/`opus`/`haiku`, and `allowed_prefixes: ["claude-"]` (any valid `claude-*` model identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`).
-- **OpenAI Codex (`codex`)**: built-in default `gpt-6.2-sol`, aliases `astra`/`sol`/`terra`/`luna`, and `allowed_prefixes: ["gpt-", "o3", "o4"]`. When `--speed` is omitted, Codex defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.2-astra` (`--speed standard` sends `service_tier="default"`; `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `ultrafast`).
+- **OpenAI Codex (`codex`)**: built-in default `gpt-6.2-sol`, aliases `astra`/`sol`/`terra`/`luna`, and `allowed_prefixes: ["gpt-", "o3", "o4"]`. When `--speed` is omitted, Codex defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.3-astra` (`--speed standard` sends `service_tier="default"`; `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `ultrafast`).
 - **Antigravity Gemini (`agy`)**: built-in default `gemini-4-hydrogen-medium`, aliases `hydrogen*`/`neon*`, and `allowed_prefixes: ["gemini-4-hydrogen-", "gemini-4-neon-"]`.
 
 Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_tiers`, `role_fallback_providers`, and role allowlists live in `<StateDir>/models.json` (default `<UserConfigDir>/omni/models.json`, or `~/.gemini/config/agent-runner/models.json` if that legacy directory exists; overridable via `--models-file`, `OMNI_MODELS_FILE`, `AGENT_RUNNER_MODELS_FILE`, or resolved sibling to `--quota-file`).
@@ -24,7 +24,7 @@ Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preferen
 |---|---|---|---|
 | `fast` | `claude-haiku-5-5` | `gpt-6-luna` | `gemini-4-hydrogen-low` (`hydrogen` alias → `-low`) |
 | `balanced` | `claude-sonnet-5-5` | `gpt-6.2-sol` | `gemini-4-hydrogen-medium` |
-| `deep` | `claude-opus-5-5` | `gpt-6.2-astra` | `gemini-4-neon-high` (`neon` alias → `-high`; **all roles** incl. `critic`, `review`, `dual`) |
+| `deep` | `claude-opus-5-5` | `gpt-6.3-astra` | `gemini-4-neon-high` (`neon` alias → `-high`; **all roles** incl. `critic`, `review`, `dual`) |
 
 - Any provider in `disabled_providers` is excluded from all tiers and roles.
 - Users who only have 1 or 2 provider CLIs installed can disable unused providers in `models.json` via `"disabled_providers": ["agy"]` (for example).

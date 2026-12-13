@@ -26,6 +26,7 @@ type ModelPricing struct {
 var ReferencePricing = map[string]ModelPricing{
 	"codex/gpt-6-astra":            {UncachedInputPer1M: 1.25, CachedInputPer1M: 0.125, OutputPer1M: 10.00},
 	"codex/gpt-6.1-sol":            {UncachedInputPer1M: 2.50, CachedInputPer1M: 0.25, OutputPer1M: 15.00},
+	"codex/gpt-6.3-astra":          {UncachedInputPer1M: 8.00, CachedInputPer1M: 0.40, OutputPer1M: 40.00},
 	"codex/gpt-6.2-astra":          {UncachedInputPer1M: 8.00, CachedInputPer1M: 0.40, OutputPer1M: 40.00},
 	"codex/gpt-6.2-sol":            {UncachedInputPer1M: 2.00, CachedInputPer1M: 0.10, OutputPer1M: 10.00},
 	"codex/gpt-6.1-terra":          {UncachedInputPer1M: 1.00, CachedInputPer1M: 0.05, OutputPer1M: 5.00},

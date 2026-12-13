@@ -1018,7 +1018,7 @@ func TestRefineCriticTierAndEffort(t *testing.T) {
 		{
 			name:             "explicit deep critic tier",
 			criticTier:       "deep",
-			wantCriticModel:  "gpt-6.2-astra",
+			wantCriticModel:  "gpt-6.3-astra",
 			wantCriticEffort: "high",
 			wantBuildEffort:  "medium",
 		},

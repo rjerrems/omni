@@ -569,7 +569,7 @@ func TestResearchDeepCodexCapAndEligibility(t *testing.T) {
 	t.Run("codex only with astra cooled still runs sol", func(t *testing.T) {
 		h := &researchHarness{}
 		r := newResearchRunner(t, h, "agy", "claude")
-		cool(t, r, "codex", "gpt-6.2-astra")
+		cool(t, r, "codex", "gpt-6.3-astra")
 		out := r.Research(context.Background(), deep())
 		discovers := h.byStage("discover")
 		if !out.OK || len(discovers) != 1 || !strings.Contains(discovers[0].Req.Model, "sol") {
@@ -579,7 +579,7 @@ func TestResearchDeepCodexCapAndEligibility(t *testing.T) {
 	t.Run("codex audits with sol when astra cooled", func(t *testing.T) {
 		h := &researchHarness{}
 		r := newResearchRunner(t, h, "claude")
-		cool(t, r, "codex", "gpt-6.2-astra")
+		cool(t, r, "codex", "gpt-6.3-astra")
 		out := r.Research(context.Background(), deep())
 		if !out.OK || out.Auditor != "codex" || !strings.Contains(out.AuditorModel, "sol") {
 			t.Fatalf("ok=%v auditor=%q model=%q err=%q", out.OK, out.Auditor, out.AuditorModel, out.Error)
