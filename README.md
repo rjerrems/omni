@@ -1,3 +1,16 @@
+<p align="center">
+  <img src="docs/assets/banner.jpg" alt="Omni — Build. Verify. Critique. Pure Go, zero-dependency multi-model coding CLI" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/rjerrems/omni/actions/workflows/ci.yml"><img src="https://github.com/rjerrems/omni/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://pkg.go.dev/github.com/rjerrems/omni"><img src="https://pkg.go.dev/badge/github.com/rjerrems/omni.svg" alt="Go Reference"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/rjerrems/omni" alt="Go Version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0"></a>
+  <img src="https://img.shields.io/badge/dependencies-0_external-brightgreen" alt="Zero External Dependencies">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey" alt="Platforms: Linux | macOS">
+</p>
+
 # Omni
 
 A zero-dependency Go CLI and companion agent skill for **Claude**, **OpenAI Codex**, and **Antigravity (`agy`)**.
