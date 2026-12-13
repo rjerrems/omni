@@ -894,3 +894,41 @@ func TestGenerateReportExtendedBreakdowns(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeExperimentUnregisteredAssignedOnlyArm(t *testing.T) {
+	recs := []experiment.OutcomeRecord{
+		{
+			ExperimentID: "unregistered-exp",
+			Arm:          "arm-a",
+			TaskKeyFP:    "task-1",
+			WorkflowID:   "wf-1",
+			OK:           true,
+		},
+	}
+	state := experiment.State{
+		UniqueTasksByArm: map[string]int{
+			"arm-a": 10,
+			"arm-b": 20,
+		},
+	}
+	lifetime := map[string]int{
+		"arm-a": 1,
+	}
+	sum := summarizeExperiment("unregistered-exp", 1, 0, recs, state, lifetime, nil)
+	if len(sum.Arms) != 2 {
+		t.Fatalf("len(sum.Arms) = %d, want 2: %+v", len(sum.Arms), sum.Arms)
+	}
+	if sum.Arms[0].Arm != "arm-a" || sum.Arms[0].UniqueTasks != 1 || sum.Arms[0].Unfinished != 9 {
+		t.Errorf("sum.Arms[0] = %+v, want arm-a with UniqueTasks=1 Unfinished=9", sum.Arms[0])
+	}
+	if sum.Arms[1].Arm != "arm-b" || sum.Arms[1].UniqueTasks != 0 || sum.Arms[1].Unfinished != 20 {
+		t.Errorf("sum.Arms[1] = %+v, want arm-b with UniqueTasks=0 Unfinished=20", sum.Arms[1])
+	}
+	wantSRM := SRMPValue([]int{10, 20})
+	if wantSRM == 1.0 {
+		t.Fatalf("test setup invalid: SRMPValue([]int{10, 20}) == 1.0")
+	}
+	if sum.SRMPValue != wantSRM {
+		t.Errorf("SRMPValue = %v, want %v", sum.SRMPValue, wantSRM)
+	}
+}

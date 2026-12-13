@@ -814,7 +814,8 @@ func summarizeExperiment(id string, version, target int, recs []experiment.Outco
 
 	var armOrder []string
 	have := map[string]bool{}
-	if spec, ok := experiment.Lookup(id); ok {
+	spec, registered := experiment.Lookup(id)
+	if registered {
 		for _, a := range spec.Arms {
 			armOrder = append(armOrder, a)
 			have[a] = true
@@ -824,6 +825,15 @@ func summarizeExperiment(id string, version, target int, recs []experiment.Outco
 	for a := range enrolled {
 		if !have[a] {
 			extra = append(extra, a)
+			have[a] = true
+		}
+	}
+	if !registered {
+		for a, n := range state.UniqueTasksByArm {
+			if n > 0 && !have[a] {
+				extra = append(extra, a)
+				have[a] = true
+			}
 		}
 	}
 	sort.Strings(extra)
