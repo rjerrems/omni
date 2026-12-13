@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -184,6 +185,296 @@ func TestGenerateReportWithExperiments(t *testing.T) {
 	}
 	if len(rep2.ExperimentSummaries) != 0 {
 		t.Errorf("since filter kept %d summaries", len(rep2.ExperimentSummaries))
+	}
+}
+
+func TestGenerateReportWithExperimentsHumanOutcomes(t *testing.T) {
+	base := t.TempDir()
+	store := experiment.Store{Dir: filepath.Join(base, "experiments")}
+	path := filepath.Join(base, "events.jsonl")
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	old, recent := now.Add(-48*time.Hour), now.Add(-2*time.Hour)
+	spec, _ := experiment.Lookup(experiment.IDPairRoutingAB)
+	for _, rec := range []struct {
+		id, key string
+		arm     int
+		at      time.Time
+	}{
+		{"kept", "a", 0, recent},
+		{"retry", "a", 0, recent.Add(time.Minute)},
+		{"ledger-only", "b", 0, recent},
+		{"old", "c", 1, old},
+		{"invalid-only", "d", 1, recent},
+	} {
+		if err := store.AppendOutcome(context.Background(), experiment.OutcomeRecord{
+			Timestamp: rec.at.Format(time.RFC3339Nano), WorkflowID: rec.id, TaskKeyFP: rec.key,
+			ExperimentID: spec.ID, Version: spec.Version, Arm: spec.Arms[rec.arm], Subcommand: "refine", OK: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finished := func(id string, at time.Time) string {
+		return fmt.Sprintf(`{"type":"workflow_finished","timestamp":%q,"workflow_id":%q,"workflow_finished":{"ok":true}}`, at.Format(time.RFC3339Nano), id)
+	}
+	tag := func(id string, age time.Duration, outcome string) string {
+		return fmt.Sprintf(`{"type":"human_outcome","timestamp":%q,"workflow_id":%q,"human_outcome":{"outcome":%q}}`, now.Add(-age).Format(time.RFC3339Nano), id, outcome)
+	}
+	for _, file := range []struct {
+		name  string
+		lines []string
+	}{
+		{path + ".1", []string{
+			finished("old", old), finished("kept", recent),
+			tag("kept", time.Hour, "shipped"),
+			tag("kept", time.Hour, "checked_clean"),
+			tag("kept", 20*time.Minute, "critic_ok"),
+		}},
+		{path, []string{
+			tag("kept", time.Hour, "reverted"), // Equal timestamp, later stream position.
+			tag("kept", 30*time.Minute, "silent_bug"),
+			tag("kept", 25*time.Minute, "critic_noise"), // Older timestamp, later stream position.
+			tag("kept", time.Minute, "invalid"),
+			tag("ledger-only", time.Minute, "shipped"),
+			tag("ledger-only", time.Minute, "critic_noise"),
+			tag("retry", time.Minute, "checked_clean"),
+			tag("old", time.Minute, "checked_clean"),
+			tag("orphan", time.Minute, "silent_bug"),
+			tag("invalid-only", time.Minute, "invalid"),
+		}},
+	} {
+		if err := os.WriteFile(file.name, []byte(strings.Join(file.lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	control := HumanOutcomeSummary{TaggedTasks: 2, Shipped: 1, Reverted: 1, CheckedClean: 1, CriticOK: 1, CriticNoise: 1}
+	for _, tc := range []struct {
+		name      string
+		since     time.Duration
+		workflows int
+		overall   *HumanOutcomeSummary
+		arms      []*HumanOutcomeSummary
+		text      []string
+	}{
+		{"all time", 0, 2,
+			&HumanOutcomeSummary{TaggedWorkflows: 2, Reverted: 1, CheckedClean: 1, SilentBug: 1, CriticOK: 1},
+			[]*HumanOutcomeSummary{&control, {TaggedTasks: 1, CheckedClean: 1}},
+			[]string{"tagged_workflows=2", "tagged_tasks=2/2", "tagged_tasks=1/2"}},
+		{"old workflow excluded", 24 * time.Hour, 1,
+			&HumanOutcomeSummary{TaggedWorkflows: 1, Reverted: 1, SilentBug: 1, CriticOK: 1},
+			[]*HumanOutcomeSummary{&control, nil},
+			[]string{"tagged_workflows=1", "tagged_tasks=2/2", "tagged_tasks=0/1"}},
+		{"only delayed tags in window", 10 * time.Minute, 0, nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep, err := GenerateReportWithExperiments([]string{path}, store.Dir, tc.since, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var workflows int
+			for _, sub := range rep.Subcommands {
+				workflows += sub.Total
+			}
+			if rep.DataQuality.UnfinishedWorkflows != 0 || workflows != tc.workflows {
+				t.Errorf("workflows = %d, unfinished = %d, want %d and 0", workflows, rep.DataQuality.UnfinishedWorkflows, tc.workflows)
+			}
+			wantJSONFields := 0
+			assertSummary := func(label string, got, want *HumanOutcomeSummary) {
+				t.Helper()
+				if want != nil {
+					wantJSONFields++
+				}
+				if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+					t.Errorf("%s outcomes = %+v, want %+v", label, got, want)
+				}
+			}
+			assertSummary("report", rep.HumanOutcomes, tc.overall)
+			if tc.arms == nil {
+				if len(rep.ExperimentSummaries) != 0 {
+					t.Fatalf("unexpected experiment summaries: %+v", rep.ExperimentSummaries)
+				}
+			} else {
+				if len(rep.ExperimentSummaries) != 1 || len(rep.ExperimentSummaries[0].Arms) != len(tc.arms) {
+					t.Fatalf("unexpected experiment summaries: %+v", rep.ExperimentSummaries)
+				}
+				for i, arm := range rep.ExperimentSummaries[0].Arms {
+					assertSummary(arm.Arm, arm.HumanOutcomes, tc.arms[i])
+				}
+			}
+			data, err := json.Marshal(rep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fields := strings.Count(string(data), `"human_outcomes":`); fields != wantJSONFields {
+				t.Errorf("JSON has %d human outcome fields, want %d: %s", fields, wantJSONFields, data)
+			}
+			formatted := FormatReportText(rep)
+			if tc.text == nil && strings.Contains(strings.ToLower(formatted), "human outcomes") {
+				t.Errorf("empty report has human outcomes text: %s", formatted)
+			}
+			for _, want := range tc.text {
+				if !strings.Contains(formatted, want) {
+					t.Errorf("report text missing %q:\n%s", want, formatted)
+				}
+			}
+		})
+	}
+}
+
+func TestSummarizeExperimentRetryHumanOutcomes(t *testing.T) {
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	spec, ok := experiment.Lookup("pair-routing-ab")
+	if !ok {
+		t.Fatal("missing pair-routing-ab spec")
+	}
+	records := []experiment.OutcomeRecord{
+		{
+			Timestamp: base.Format(time.RFC3339Nano), WorkflowID: "wf-init", TaskKeyFP: "task-1",
+			ExperimentID: spec.ID, Version: spec.Version, Arm: spec.Arms[0], Subcommand: "refine", OK: false,
+		},
+		{
+			Timestamp: base.Add(time.Minute).Format(time.RFC3339Nano), WorkflowID: "wf-retry", TaskKeyFP: "task-1",
+			ExperimentID: spec.ID, Version: spec.Version, Arm: spec.Arms[0], Subcommand: "refine", OK: true,
+		},
+	}
+	state := experiment.State{UniqueTasksByArm: map[string]int{spec.Arms[0]: 1}}
+	lifetime := map[string]int{spec.Arms[0]: 1}
+
+	for _, tc := range []struct {
+		name string
+		tags humanOutcomeIndex
+		want HumanOutcomeSummary
+	}{
+		{
+			name: "tag only on retry contributes to arm",
+			tags: humanOutcomeIndex{
+				"wf-retry": {"disposition": {outcome: "shipped", ts: base.Add(2 * time.Minute)}},
+			},
+			want: HumanOutcomeSummary{TaggedTasks: 1, Shipped: 1},
+		},
+		{
+			name: "newer retry tag overwrites older initial tag in same dimension",
+			tags: humanOutcomeIndex{
+				"wf-init":  {"disposition": {outcome: "reverted", ts: base.Add(2 * time.Minute)}},
+				"wf-retry": {"disposition": {outcome: "shipped", ts: base.Add(3 * time.Minute)}},
+			},
+			want: HumanOutcomeSummary{TaggedTasks: 1, Shipped: 1},
+		},
+		{
+			name: "older retry tag does not overwrite newer initial tag",
+			tags: humanOutcomeIndex{
+				"wf-init":  {"disposition": {outcome: "shipped", ts: base.Add(5 * time.Minute)}},
+				"wf-retry": {"disposition": {outcome: "reverted", ts: base.Add(3 * time.Minute)}},
+			},
+			want: HumanOutcomeSummary{TaggedTasks: 1, Shipped: 1},
+		},
+		{
+			name: "equal timestamp breaks tie by stream order (retry wins)",
+			tags: humanOutcomeIndex{
+				"wf-init":  {"correctness": {outcome: "silent_bug", ts: base.Add(4 * time.Minute)}},
+				"wf-retry": {"correctness": {outcome: "checked_clean", ts: base.Add(4 * time.Minute)}},
+			},
+			want: HumanOutcomeSummary{TaggedTasks: 1, CheckedClean: 1},
+		},
+		{
+			name: "distinct dimensions across initial and retry merge without double counting",
+			tags: humanOutcomeIndex{
+				"wf-init":  {"critic_quality": {outcome: "critic_ok", ts: base.Add(2 * time.Minute)}},
+				"wf-retry": {"disposition": {outcome: "shipped", ts: base.Add(3 * time.Minute)}},
+			},
+			want: HumanOutcomeSummary{TaggedTasks: 1, Shipped: 1, CriticOK: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sum := summarizeExperiment(spec.ID, spec.Version, 0, records, state, lifetime, tc.tags)
+			if len(sum.Arms) == 0 || sum.Arms[0].HumanOutcomes == nil {
+				t.Fatalf("missing arm human outcomes: %+v", sum.Arms)
+			}
+			if got := *sum.Arms[0].HumanOutcomes; got != tc.want {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGenerateReportWithExperimentsRetryStreamOrder(t *testing.T) {
+	base := t.TempDir()
+	store := experiment.Store{Dir: filepath.Join(base, "experiments")}
+	path := filepath.Join(base, "events.jsonl")
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	spec, ok := experiment.Lookup(experiment.IDPairRoutingAB)
+	if !ok {
+		t.Fatal("missing pair-routing-ab spec")
+	}
+	for _, rec := range []struct {
+		id, key string
+		at      time.Time
+	}{
+		{"wf-init", "task-1", now.Add(-2 * time.Hour)},
+		{"wf-retry", "task-1", now.Add(-time.Hour)},
+	} {
+		if err := store.AppendOutcome(context.Background(), experiment.OutcomeRecord{
+			Timestamp: rec.at.Format(time.RFC3339Nano), WorkflowID: rec.id, TaskKeyFP: rec.key,
+			ExperimentID: spec.ID, Version: spec.Version, Arm: spec.Arms[0], Subcommand: "refine", OK: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tag := func(id string, at time.Time, outcome string) string {
+		return fmt.Sprintf(`{"type":"human_outcome","timestamp":%q,"workflow_id":%q,"human_outcome":{"outcome":%q}}`, at.Format(time.RFC3339Nano), id, outcome)
+	}
+	sameTS := now.Add(-30 * time.Minute)
+	if err := os.WriteFile(path+".1", []byte(tag("wf-retry", sameTS, "reverted")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(tag("wf-init", sameTS, "shipped")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := GenerateReportWithExperiments([]string{path}, store.Dir, 0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.ExperimentSummaries) != 1 || len(rep.ExperimentSummaries[0].Arms) == 0 {
+		t.Fatalf("unexpected experiment summaries: %+v", rep.ExperimentSummaries)
+	}
+	got := rep.ExperimentSummaries[0].Arms[0].HumanOutcomes
+	want := HumanOutcomeSummary{TaggedTasks: 1, Shipped: 1}
+	if got == nil || *got != want {
+		t.Fatalf("arm human outcomes = %+v, want %+v", got, want)
+	}
+}
+
+func TestSummarizeExperimentSRMAssignments(t *testing.T) {
+	spec, _ := experiment.Lookup(experiment.IDPairRoutingAB)
+	var records []experiment.OutcomeRecord
+	lifetime := map[string]int{spec.Arms[0]: 50, spec.Arms[1]: 5}
+	for _, arm := range spec.Arms {
+		for i := 0; i < lifetime[arm]; i++ {
+			records = append(records, experiment.OutcomeRecord{Arm: arm, WorkflowID: fmt.Sprintf("%s-%d", arm, i), OK: true})
+		}
+	}
+	for _, tc := range []struct {
+		name           string
+		assigned       map[string]int
+		wantCounts     []int
+		wantUnfinished int
+	}{
+		{"balanced assignments with treatment attrition", map[string]int{spec.Arms[0]: 50, spec.Arms[1]: 50}, []int{50, 50}, 45},
+		{"assignment imbalance", map[string]int{spec.Arms[0]: 50, spec.Arms[1]: 10}, []int{50, 10}, 5},
+		{"one arm has no assignments", map[string]int{spec.Arms[0]: 50}, []int{50, 0}, 0},
+		{"no assignment state", nil, []int{50, 5}, 0},
+		{"zero recorded assignments", map[string]int{spec.Arms[0]: 0, spec.Arms[1]: 0}, []int{50, 5}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := experiment.State{UniqueTasksByArm: tc.assigned}
+			summary := summarizeExperiment(spec.ID, spec.Version, 0, records, state, lifetime, nil)
+			want := SRMPValue(tc.wantCounts)
+			if !near(summary.SRMPValue, want, 1e-15) || summary.SRMWarning != (want < 0.01) || summary.SRMStop != (want < 0.001) {
+				t.Errorf("SRM p=%g warning=%v stop=%v, want p=%g for counts %v", summary.SRMPValue, summary.SRMWarning, summary.SRMStop, want, tc.wantCounts)
+			}
+			if arm := summary.Arms[1]; arm.Completed != 5 || arm.Unfinished != tc.wantUnfinished {
+				t.Errorf("treatment completed=%d unfinished=%d, want 5 and %d", arm.Completed, arm.Unfinished, tc.wantUnfinished)
+			}
+		})
 	}
 }
 
@@ -601,5 +892,43 @@ func TestGenerateReportExtendedBreakdowns(t *testing.T) {
 		if !strings.Contains(txt, want) {
 			t.Errorf("FormatReportText missing %q in:\n%s", want, txt)
 		}
+	}
+}
+
+func TestSummarizeExperimentUnregisteredAssignedOnlyArm(t *testing.T) {
+	recs := []experiment.OutcomeRecord{
+		{
+			ExperimentID: "unregistered-exp",
+			Arm:          "arm-a",
+			TaskKeyFP:    "task-1",
+			WorkflowID:   "wf-1",
+			OK:           true,
+		},
+	}
+	state := experiment.State{
+		UniqueTasksByArm: map[string]int{
+			"arm-a": 10,
+			"arm-b": 20,
+		},
+	}
+	lifetime := map[string]int{
+		"arm-a": 1,
+	}
+	sum := summarizeExperiment("unregistered-exp", 1, 0, recs, state, lifetime, nil)
+	if len(sum.Arms) != 2 {
+		t.Fatalf("len(sum.Arms) = %d, want 2: %+v", len(sum.Arms), sum.Arms)
+	}
+	if sum.Arms[0].Arm != "arm-a" || sum.Arms[0].UniqueTasks != 1 || sum.Arms[0].Unfinished != 9 {
+		t.Errorf("sum.Arms[0] = %+v, want arm-a with UniqueTasks=1 Unfinished=9", sum.Arms[0])
+	}
+	if sum.Arms[1].Arm != "arm-b" || sum.Arms[1].UniqueTasks != 0 || sum.Arms[1].Unfinished != 20 {
+		t.Errorf("sum.Arms[1] = %+v, want arm-b with UniqueTasks=0 Unfinished=20", sum.Arms[1])
+	}
+	wantSRM := SRMPValue([]int{10, 20})
+	if wantSRM == 1.0 {
+		t.Fatalf("test setup invalid: SRMPValue([]int{10, 20}) == 1.0")
+	}
+	if sum.SRMPValue != wantSRM {
+		t.Errorf("SRMPValue = %v, want %v", sum.SRMPValue, wantSRM)
 	}
 }

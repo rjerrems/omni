@@ -30,6 +30,7 @@ make install
 
 ## Pull Requests
 
-1. Keep PRs focused on a single concern.
-2. Run `make check` locally before opening a PR.
-3. Update `README.md`, `docs/reference.md`, or `plugins/omni/` if CLI flags, defaults, or contracts change.
+1. Review [AGENTS.md](AGENTS.md) for the complexity budget, admission test, and experimentation lane before proposing new behavior on `main`.
+2. Keep PRs focused on a single concern.
+3. Run `make check` locally before opening a PR.
+4. Update `README.md`, `docs/reference.md`, or `plugins/omni/` if CLI flags, defaults, or contracts change.

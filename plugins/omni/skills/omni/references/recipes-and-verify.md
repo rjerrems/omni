@@ -73,6 +73,7 @@ omni run --web-search live --format report -p "Query..."
 - **Low-token gating & recovery:** Pass `--format summary` (`ok`/`returncode`/`stop_reason`/`run_id`), capture the explicit `Run ID` (avoid `last` when concurrent sessions exist), and inspect sections on demand:
   - `omni runs list [--limit N]`
   - `omni runs show <run_id> --section response|synthesis|results|findings|verification|claims|attempts` (or `--json` for full payload; `runs show` exits `0` on retrieval even if the saved run failed; `--json` ignores `--section`).
+  - `omni runs tag <run_id|last|wf-<hex16>> --outcome shipped|reverted|checked_clean|silent_bug|critic_ok|critic_noise`
 - **Admin:** `omni status`, `omni models status|sync [--force]`, `omni quota status|reset`, `omni experiment status|start|stop`, `omni telemetry report [--since 24h]`, `omni version`.
 
 ---

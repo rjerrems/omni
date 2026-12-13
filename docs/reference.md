@@ -36,9 +36,9 @@ omni <command> [options] [prompt]
 - `quota` — Show or reset persistent quota state (`status|reset`).
 - `status` — Always-JSON report of active quota state, model configuration, `clis` binary/version probes, and experiment status (`--json` controls error formatting only). Each provider entry under `clis` reports `available` (`bool`), `disabled` (`bool`, when listed in `disabled_providers`, skipping probe execution), `path` (resolved via `exec.LookPath`), `version` (bounded 2s `--version` slug), and `hint` (install/remediation guidance when unavailable; missing CLIs do not cause a non-zero exit).
 - `models` — Show or sync active model configuration (`status|sync`).
-- `runs` — List or inspect saved execution runs (`list|show`).
-- `experiment` — Manage durable `refine`-only A/B experiments (`status|start|stop`).
-- `telemetry` — Summarize local telemetry (`report [--since 24h]`).
+- `runs` — List, inspect, or blind-tag saved execution runs (`list|show|tag`). `omni runs tag <run_id|last|wf-<hex16>> --outcome shipped|reverted|checked_clean|silent_bug|critic_ok|critic_noise [--json] [--quota-file PATH]` emits a privacy-safe `human_outcome` telemetry event without disclosing experiment arms or modifying saved run files (requires telemetry enabled and a non-empty `workflow_id`).
+- `experiment` — Manage durable `refine`-only A/B experiments (`status|start|stop`). `start` enforces a finite `--days` expiry in `1..90` (default `28`), and expired experiments stop enrolling both new tasks and retries (legacy `experiments.json` files with zero `expires_at` remain non-expiring unless stopped/restarted).
+- `telemetry` — Summarize local telemetry (`report [--since 24h]`), joining `human_outcome` tags (latest per dimension) to overall and per-arm experiment summaries without creating phantom unfinished workflows, and computing experiment SRM from assigned task counts.
 - `version` / `--version` / `-version` — Print `omni <version>`.
 
 ## Prompt & Output Rules

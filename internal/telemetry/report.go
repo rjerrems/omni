@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,18 @@ type StratumStats struct {
 	EstimatedCostUSD  float64 `json:"estimated_cost_usd"`
 }
 
+// HumanOutcomeSummary counts the latest tag in each dimension for the cohort.
+type HumanOutcomeSummary struct {
+	TaggedWorkflows int `json:"tagged_workflows,omitempty"`
+	TaggedTasks     int `json:"tagged_tasks,omitempty"`
+	Shipped         int `json:"shipped"`
+	Reverted        int `json:"reverted"`
+	CheckedClean    int `json:"checked_clean"`
+	SilentBug       int `json:"silent_bug"`
+	CriticOK        int `json:"critic_ok"`
+	CriticNoise     int `json:"critic_noise"`
+}
+
 // ExperimentArmDetail is a ledger-backed per-arm summary.
 type ExperimentArmDetail struct {
 	Arm                               string         `json:"arm"`
@@ -65,6 +78,8 @@ type ExperimentArmDetail struct {
 	TreatmentDeliveredRate            float64        `json:"treatment_delivered_rate"`
 	QuotaCooldowns                    int            `json:"quota_cooldowns"`
 	ProviderStrata                    []StratumStats `json:"provider_strata,omitempty"`
+
+	HumanOutcomes *HumanOutcomeSummary `json:"human_outcomes,omitempty"`
 }
 
 // ExperimentSummary is a ledger-backed experiment summary.
@@ -176,6 +191,9 @@ type Report struct {
 	PreflightExclusions []ExclusionStats     `json:"preflight_exclusions,omitempty"`
 	ExperimentSummaries []ExperimentSummary  `json:"experiment_summaries,omitempty"`
 
+	// HumanOutcomes covers workflows included in the telemetry report.
+	HumanOutcomes *HumanOutcomeSummary `json:"human_outcomes,omitempty"`
+
 	TotalReportedCostUSD  float64 `json:"total_reported_cost_usd"`
 	TotalEstimatedCostUSD float64 `json:"total_estimated_cost_usd"`
 }
@@ -187,9 +205,41 @@ type reportEvent struct {
 	ts  time.Time
 }
 
+type humanOutcomeTag struct {
+	outcome string
+	ts      time.Time
+	seq     int
+}
+
+type humanOutcomeIndex map[string]map[string]humanOutcomeTag // workflow ID, then dimension
+
+func (s *HumanOutcomeSummary) add(tags map[string]humanOutcomeTag) {
+	for _, tag := range tags {
+		switch tag.outcome {
+		case "shipped":
+			s.Shipped++
+		case "reverted":
+			s.Reverted++
+		case "checked_clean":
+			s.CheckedClean++
+		case "silent_bug":
+			s.SilentBug++
+		case "critic_ok":
+			s.CriticOK++
+		case "critic_noise":
+			s.CriticNoise++
+		}
+	}
+}
+
 // GenerateReport aggregates the given events files (and their ".1" rotated
 // siblings when present). It errors only when none of the inputs exist.
 func GenerateReport(paths []string, since time.Duration, now time.Time) (Report, error) {
+	rep, _, err := generateReport(paths, since, now)
+	return rep, err
+}
+
+func generateReport(paths []string, since time.Duration, now time.Time) (Report, humanOutcomeIndex, error) {
 	var rep Report
 	var events []reportEvent
 	found := false
@@ -200,27 +250,45 @@ func GenerateReport(paths []string, since time.Duration, now time.Time) (Report,
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				return rep, fmt.Errorf("open telemetry file: %w", err)
+				return rep, nil, fmt.Errorf("open telemetry file: %w", err)
 			}
 			found = true
 			err = readEvents(f, &events, &rep.DataQuality)
 			f.Close()
 			if err != nil {
-				return rep, fmt.Errorf("read %s: %w", candidate, err)
+				return rep, nil, fmt.Errorf("read %s: %w", candidate, err)
 			}
 		}
 	}
 	if !found {
-		return rep, fmt.Errorf("telemetry file not found: %s", strings.Join(paths, ", "))
+		return rep, nil, fmt.Errorf("telemetry file not found: %s", strings.Join(paths, ", "))
 	}
 
-	// Workflow start time = earliest event timestamp.
+	// Index tags independently of workflow events. The window selects workflows
+	// and ledger records, which then receive their latest available tags.
+	tags := humanOutcomeIndex{}
+	// Workflow start time = earliest non-tag event timestamp.
 	wfTime := map[string]time.Time{}
-	for _, e := range events {
-		if id := e.env.WorkflowID; id != "" {
-			if t, ok := wfTime[id]; !ok || e.ts.Before(t) {
-				wfTime[id] = e.ts
+	for i, e := range events {
+		id := e.env.WorkflowID
+		if id == "" {
+			continue
+		}
+		if e.env.Type == EventHumanOutcome {
+			if p := e.env.HumanOutcome; p != nil && IsValidHumanOutcome(p.Outcome) {
+				if tags[id] == nil {
+					tags[id] = map[string]humanOutcomeTag{}
+				}
+				dim := HumanOutcomeDimension(p.Outcome)
+				// Equal timestamps use stream order, with .1 read before the current file.
+				if prev, ok := tags[id][dim]; !ok || !e.ts.Before(prev.ts) {
+					tags[id][dim] = humanOutcomeTag{outcome: p.Outcome, ts: e.ts, seq: i}
+				}
 			}
+			continue
+		}
+		if t, ok := wfTime[id]; !ok || e.ts.Before(t) {
+			wfTime[id] = e.ts
 		}
 	}
 	cutoff := now.Add(-since)
@@ -229,8 +297,8 @@ func GenerateReport(paths []string, since time.Duration, now time.Time) (Report,
 			return true
 		}
 		t := e.ts
-		if id := e.env.WorkflowID; id != "" {
-			t = wfTime[id]
+		if start, ok := wfTime[e.env.WorkflowID]; ok {
+			t = start
 		}
 		return !t.Before(cutoff)
 	}
@@ -298,6 +366,9 @@ func GenerateReport(paths []string, since time.Duration, now time.Time) (Report,
 		}
 		kept++
 		env := e.env
+		if env.Type == EventHumanOutcome {
+			continue
+		}
 		if env.WorkflowID != "" {
 			get(env.WorkflowID)
 		}
@@ -428,7 +499,12 @@ func GenerateReport(paths []string, since time.Duration, now time.Time) (Report,
 	}
 	exps := map[expKey]*expAcc{}
 	failed, failedOther := 0, 0
+	var humanOutcomes HumanOutcomeSummary
 	for _, id := range wfOrder {
+		if t := tags[id]; len(t) > 0 {
+			humanOutcomes.TaggedWorkflows++
+			humanOutcomes.add(t)
+		}
 		w := wfs[id]
 		name := w.sub
 		if name == "" {
@@ -505,6 +581,9 @@ func GenerateReport(paths []string, since time.Duration, now time.Time) (Report,
 			ea.st.TotalReportedCostUSD += wfReportedCost[id]
 			ea.st.TotalEstimatedCostUSD += wfEstimatedCost[id]
 		}
+	}
+	if humanOutcomes.TaggedWorkflows > 0 {
+		rep.HumanOutcomes = &humanOutcomes
 	}
 	if failed > 0 {
 		dq.WorkflowOtherErrorRate = float64(failedOther) / float64(failed)
@@ -598,13 +677,13 @@ func GenerateReport(paths []string, since time.Duration, now time.Time) (Report,
 	if len(preflightExcl) > 0 {
 		rep.PreflightExclusions = sortAndCapExclusions(preflightExcl)
 	}
-	return rep, nil
+	return rep, tags, nil
 }
 
 // GenerateReportWithExperiments is GenerateReport plus ledger-backed experiment
 // summaries loaded from experimentsDir (skipped when empty).
 func GenerateReportWithExperiments(paths []string, experimentsDir string, since time.Duration, now time.Time) (Report, error) {
-	rep, err := GenerateReport(paths, since, now)
+	rep, tags, err := generateReport(paths, since, now)
 	if err != nil {
 		return rep, err
 	}
@@ -672,7 +751,7 @@ func GenerateReportWithExperiments(paths []string, experimentsDir string, since 
 		if cfg.Active != nil && cfg.Active.ID == id && cfg.Active.Version == version {
 			target = cfg.Active.TargetPerArm
 		}
-		rep.ExperimentSummaries = append(rep.ExperimentSummaries, summarizeExperiment(id, version, target, recs, state, lifetime))
+		rep.ExperimentSummaries = append(rep.ExperimentSummaries, summarizeExperiment(id, version, target, recs, state, lifetime, tags))
 	}
 	return rep, nil
 }
@@ -682,7 +761,14 @@ func recTime(rec experiment.OutcomeRecord) time.Time {
 	return ts
 }
 
-func summarizeExperiment(id string, version, target int, recs []experiment.OutcomeRecord, state experiment.State, lifetime map[string]int) ExperimentSummary {
+func outcomeTaskKey(rec experiment.OutcomeRecord) string {
+	if rec.TaskKeyFP != "" {
+		return rec.TaskKeyFP
+	}
+	return rec.WorkflowID
+}
+
+func summarizeExperiment(id string, version, target int, recs []experiment.OutcomeRecord, state experiment.State, lifetime map[string]int, tags humanOutcomeIndex) ExperimentSummary {
 	sum := ExperimentSummary{ExperimentID: id, Version: version, TargetPerArm: target}
 	if len(state.IneligibleByReason) > 0 {
 		sum.IneligibleByReason = map[string]int{}
@@ -696,27 +782,40 @@ func summarizeExperiment(id string, version, target int, recs []experiment.Outco
 	hashes := map[string]bool{}
 	enrolled := map[string]int{}
 	seen := map[string]bool{}
+	taskArm := map[string]string{}
+	taskTags := humanOutcomeIndex{}
 	unique := map[string][]experiment.OutcomeRecord{}
 	for _, rec := range sorted {
 		if rec.ConfigHash != "" {
 			hashes[rec.ConfigHash] = true
 		}
 		enrolled[rec.Arm]++
-		key := rec.TaskKeyFP
-		if key == "" {
-			key = rec.WorkflowID
+		key := outcomeTaskKey(rec)
+		if !seen[key] {
+			seen[key] = true
+			taskArm[key] = rec.Arm
+			unique[rec.Arm] = append(unique[rec.Arm], rec)
 		}
-		if seen[key] {
-			continue
+		if rec.Arm == taskArm[key] {
+			if wfTags := tags[rec.WorkflowID]; len(wfTags) > 0 {
+				if taskTags[key] == nil {
+					taskTags[key] = map[string]humanOutcomeTag{}
+				}
+				for dim, tag := range wfTags {
+					prev, ok := taskTags[key][dim]
+					if !ok || tag.ts.After(prev.ts) || (tag.ts.Equal(prev.ts) && tag.seq >= prev.seq) {
+						taskTags[key][dim] = tag
+					}
+				}
+			}
 		}
-		seen[key] = true
-		unique[rec.Arm] = append(unique[rec.Arm], rec)
 	}
 	sum.ConfigHashDrift = len(hashes) > 1
 
 	var armOrder []string
 	have := map[string]bool{}
-	if spec, ok := experiment.Lookup(id); ok {
+	spec, registered := experiment.Lookup(id)
+	if registered {
 		for _, a := range spec.Arms {
 			armOrder = append(armOrder, a)
 			have[a] = true
@@ -726,21 +825,37 @@ func summarizeExperiment(id string, version, target int, recs []experiment.Outco
 	for a := range enrolled {
 		if !have[a] {
 			extra = append(extra, a)
+			have[a] = true
+		}
+	}
+	if !registered {
+		for a, n := range state.UniqueTasksByArm {
+			if n > 0 && !have[a] {
+				extra = append(extra, a)
+				have[a] = true
+			}
 		}
 	}
 	sort.Strings(extra)
 	armOrder = append(armOrder, extra...)
 
-	for _, arm := range armOrder {
-		sum.Arms = append(sum.Arms, summarizeArm(arm, enrolled[arm], unique[arm], state.UniqueTasksByArm[arm]-lifetime[arm]))
-	}
-
-	var counts []int
+	counts := make([]int, len(armOrder))
+	assignedTotal := 0
 	minUnique := -1
-	for _, a := range sum.Arms {
-		counts = append(counts, a.UniqueTasks)
+	for i, arm := range armOrder {
+		assigned := state.UniqueTasksByArm[arm]
+		counts[i] = assigned
+		assignedTotal += assigned
+		a := summarizeArm(arm, enrolled[arm], unique[arm], assigned-lifetime[arm], taskTags)
+		sum.Arms = append(sum.Arms, a)
 		if minUnique < 0 || a.UniqueTasks < minUnique {
 			minUnique = a.UniqueTasks
+		}
+	}
+	// Legacy ledgers may have outcomes without any assignment state.
+	if assignedTotal <= 0 {
+		for i, a := range sum.Arms {
+			counts[i] = a.UniqueTasks
 		}
 	}
 	sum.SRMPValue = SRMPValue(counts)
@@ -761,7 +876,7 @@ func summarizeExperiment(id string, version, target int, recs []experiment.Outco
 	return sum
 }
 
-func summarizeArm(arm string, totalEnrolled int, tasks []experiment.OutcomeRecord, unfinished int) ExperimentArmDetail {
+func summarizeArm(arm string, totalEnrolled int, tasks []experiment.OutcomeRecord, unfinished int, tags humanOutcomeIndex) ExperimentArmDetail {
 	d := ExperimentArmDetail{Arm: arm, UniqueTasks: len(tasks), TotalEnrolled: totalEnrolled}
 	if unfinished > 0 {
 		d.Unfinished = unfinished
@@ -773,7 +888,12 @@ func summarizeArm(arm string, totalEnrolled int, tasks []experiment.OutcomeRecor
 	var estTotal, repTotal float64
 	var fpKnown, fpPass, repairs, delivered, complete int
 	strata := map[string]*StratumStats{}
+	var humanOutcomes HumanOutcomeSummary
 	for _, rec := range tasks {
+		if t := tags[outcomeTaskKey(rec)]; len(t) > 0 {
+			humanOutcomes.TaggedTasks++
+			humanOutcomes.add(t)
+		}
 		verified := rec.Subcommand == "refine" && rec.OK && rec.StopReason == "converged" && rec.VerifyConfigured
 		preflight := rec.Attempts == 0 && !rec.OK
 		if preflight {
@@ -831,6 +951,9 @@ func summarizeArm(arm string, totalEnrolled int, tasks []experiment.OutcomeRecor
 			s.VerifiedConverged++
 		}
 	}
+	if humanOutcomes.TaggedTasks > 0 {
+		d.HumanOutcomes = &humanOutcomes
+	}
 	n := float64(len(tasks))
 	if len(tasks) > 0 {
 		d.ConvergenceRate = float64(d.VerifiedConverged) / n
@@ -868,6 +991,11 @@ func summarizeArm(arm string, totalEnrolled int, tasks []experiment.OutcomeRecor
 	return d
 }
 
+func formatHumanOutcomes(b *strings.Builder, s HumanOutcomeSummary) {
+	fmt.Fprintf(b, "shipped=%d reverted=%d checked_clean=%d silent_bug=%d critic_ok=%d critic_noise=%d\n",
+		s.Shipped, s.Reverted, s.CheckedClean, s.SilentBug, s.CriticOK, s.CriticNoise)
+}
+
 func formatExperimentSummaries(b *strings.Builder, sums []ExperimentSummary) {
 	if len(sums) == 0 {
 		return
@@ -889,9 +1017,18 @@ func formatExperimentSummaries(b *strings.Builder, sums []ExperimentSummary) {
 		if s.ConfigHashDrift {
 			b.WriteString("    ! CONFIG HASH DRIFT: multiple config hashes observed\n")
 		}
+		hasTags := slices.ContainsFunc(s.Arms, func(a ExperimentArmDetail) bool { return a.HumanOutcomes != nil })
 		for _, a := range s.Arms {
 			fmt.Fprintf(b, "    arm=%s unique/total=%d/%d preflight_failed=%d completed=%d unfinished=%d\n",
 				a.Arm, a.UniqueTasks, a.TotalEnrolled, a.PreflightFailed, a.Completed, a.Unfinished)
+			if hasTags {
+				var outcomes HumanOutcomeSummary
+				if a.HumanOutcomes != nil {
+					outcomes = *a.HumanOutcomes
+				}
+				fmt.Fprintf(b, "      human outcomes tagged_tasks=%d/%d ", outcomes.TaggedTasks, a.UniqueTasks)
+				formatHumanOutcomes(b, outcomes)
+			}
 			fmt.Fprintf(b, "      verified converged=%d (%.1f%%, 95%% CI %.1f%%-%.1f%%) unverified converged=%d\n",
 				a.VerifiedConverged, a.ConvergenceRate*100, a.ConvergenceCILow*100, a.ConvergenceCIHigh*100, a.UnverifiedConverged)
 			fmt.Fprintf(b, "      first-pass verify=%.1f%% self-repair=%.1f%% p50=%dms p90=%dms\n",
@@ -1001,6 +1138,10 @@ func FormatReportText(r Report) string {
 			fmt.Fprintf(&b, "  stop: %s", fmtCounts(s.StopReasons))
 		}
 		b.WriteString("\n")
+	}
+	if r.HumanOutcomes != nil {
+		fmt.Fprintf(&b, "\nHuman outcomes\n  tagged_workflows=%d ", r.HumanOutcomes.TaggedWorkflows)
+		formatHumanOutcomes(&b, *r.HumanOutcomes)
 	}
 	f := r.Refine
 	fmt.Fprintf(&b, "\nRefine\n  total=%d converged=%d (%.1f%%) verify passed=%d failed=%d critic observations=%d\n",

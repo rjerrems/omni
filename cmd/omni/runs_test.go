@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/rjerrems/omni/internal/quota"
 	"github.com/rjerrems/omni/internal/runner"
 	"github.com/rjerrems/omni/internal/runs"
+	"github.com/rjerrems/omni/internal/telemetry"
 )
 
 func TestRunsCLIListAndShow(t *testing.T) {
@@ -74,6 +76,180 @@ func TestRunsCLIListAndShow(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "branch A") || !strings.Contains(stdout.String(), "branch B") {
 		t.Fatalf("runs show --section results missing branches:\n%s", stdout.String())
+	}
+}
+
+func TestRunsTag(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("OMNI_HOME", dir)
+	t.Setenv("OMNI_RUNS_DIR", "")
+	t.Setenv("AGENT_RUNNER_RUNS_DIR", "")
+	path := filepath.Join(dir, "events.jsonl")
+	t.Setenv("OMNI_TELEMETRY_PATH", path)
+	t.Setenv("OMNI_TELEMETRY_KEY_PATH", filepath.Join(dir, "telemetry.key"))
+	t.Setenv("OMNI_TELEMETRY", "")
+	t.Setenv("AGENT_RUNNER_TELEMETRY", "")
+	t.Setenv("TOKEN_LEDGER_DISABLE", "0")
+	ctx := context.Background()
+	quotaPath := filepath.Join(dir, "custom", "quota.json")
+	store := &runs.Store{Dir: filepath.Join(filepath.Dir(quotaPath), "runs")}
+	legacy, _, err := store.Save(ctx, "run", dir, []byte(`{"ok":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workflowID = "wf-0123456789abcdef"
+	rec, runFile, err := store.SaveWithWorkflowID(ctx, "refine", dir, workflowID, []byte(`{"ok":true,"arm":"private-arm"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(runFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(args ...string) (int, string, string) {
+		var stdout bytes.Buffer
+		code, stderr := execute2(t, ctx, &stdout, append([]string{"runs", "tag", "--quota-file", quotaPath}, args...)...)
+		return code, stdout.String(), stderr
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing target", []string{"--outcome", "shipped"}, "one explicit"},
+		{"extra target", []string{"last", rec.RunID, "--outcome", "shipped"}, "one explicit"},
+		{"empty target", []string{"", "--outcome", "shipped"}, "one explicit"},
+		{"latest alias", []string{"latest", "--outcome", "shipped"}, "one explicit"},
+		{"missing outcome", []string{"last"}, "--outcome"},
+		{"invalid outcome", []string{"last", "--outcome=ok"}, "--outcome"},
+		{"malformed workflow ID", []string{"wf-0123456789abcdeF", "--outcome=shipped"}, "invalid run id"},
+		{"legacy record", []string{legacy.RunID, "--outcome=shipped"}, "no workflow_id"},
+		{"note flag", []string{"last", "--outcome=shipped", "--note=private"}, "flag provided but not defined"},
+		{"missing quota file value", []string{workflowID, "--outcome=shipped", "--quota-file"}, "flag needs an argument"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if code, out, stderr := invoke(tc.args...); code == 0 || out != "" || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("exit=%d stdout=%q stderr=%q, want error containing %q", code, out, stderr, tc.want)
+			}
+		})
+	}
+	for _, env := range []string{"OMNI_TELEMETRY", "AGENT_RUNNER_TELEMETRY", "TOKEN_LEDGER_DISABLE"} {
+		t.Run(env, func(t *testing.T) {
+			value := "off"
+			if env == "TOKEN_LEDGER_DISABLE" {
+				value = "1"
+			}
+			t.Setenv(env, value)
+			if code, out, stderr := invoke(workflowID, "--outcome=shipped"); code == 0 || out != "" || !strings.Contains(stderr, "telemetry is disabled") {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+			}
+		})
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("telemetry file exists after rejected tags: %v", err)
+	}
+
+	code, out, stderr := invoke(rec.RunID, "--outcome=shipped")
+	if want := "run_id: " + rec.RunID + "\nworkflow_id: " + workflowID + "\noutcome: shipped\n"; code != 0 || out != want || stderr != "" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q, want stdout %q", code, out, stderr, want)
+	}
+	checkJSON := func(target, outcome string, want map[string]string) {
+		t.Helper()
+		code, out, stderr := invoke("--json", "--outcome", outcome, target)
+		var got map[string]string
+		if err := json.Unmarshal([]byte(out), &got); code != 0 || stderr != "" || err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("exit=%d stdout=%q stderr=%q, want %v", code, out, stderr, want)
+		}
+	}
+	checkJSON("last", "checked_clean", map[string]string{"run_id": rec.RunID, "workflow_id": workflowID, "outcome": "checked_clean"})
+	after, err := os.ReadFile(runFile)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("tag changed the saved run: %v", err)
+	}
+	// Simulate pruning the record before a delayed bug is found.
+	if err := os.Remove(runFile); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OMNI_RUNS_DIR", "off")
+	checkJSON(workflowID, "silent_bug", map[string]string{"workflow_id": workflowID, "outcome": "silent_bug"})
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	wantOutcomes := []string{"shipped", "checked_clean", "silent_bug"}
+	if len(lines) != len(wantOutcomes) || strings.Contains(string(data), "private-arm") || strings.Contains(string(data), rec.RunID) {
+		t.Fatalf("unexpected telemetry:\n%s", data)
+	}
+	for i, line := range lines {
+		var env telemetry.Envelope
+		if err := json.Unmarshal([]byte(line), &env); err != nil || env.Type != telemetry.EventHumanOutcome || env.WorkflowID != workflowID || env.HumanOutcome == nil || env.HumanOutcome.Outcome != wantOutcomes[i] {
+			t.Fatalf("event %d = %s, want %s for %s", i, line, wantOutcomes[i], workflowID)
+		}
+	}
+}
+
+func TestPersistedWorkflowIDsMatchTelemetry(t *testing.T) {
+	for _, command := range []string{"run", "review", "research", "refine", "dual"} {
+		t.Run(command, func(t *testing.T) {
+			dir := t.TempDir()
+			quotaPath, runsDir := execEnv(t, func(_ context.Context, req provider.Request) provider.Result {
+				if req.Schema != nil {
+					return provider.Result{Response: testApproval}
+				}
+				return provider.Result{Response: "## Findings\n\n[Example](https://example.org/)"}
+			})
+			t.Setenv("OMNI_HOME", filepath.Dir(quotaPath))
+			t.Setenv("OMNI_TELEMETRY", "on")
+			t.Setenv("OMNI_TELEMETRY_KEY_PATH", filepath.Join(dir, "telemetry.key"))
+			t.Setenv("TOKEN_LEDGER_DISABLE", "0")
+			t.Setenv("TOKEN_LEDGER_EVENTS_PATH", filepath.Join(dir, "ledger.jsonl"))
+			t.Setenv("OMNI_PARENT_WORKFLOW_ID", "")
+			t.Setenv("OMNI_ROOT_WORKFLOW_ID", "")
+			args := []string{command, "--quota-file", quotaPath, "--experiment=off", "-p", "hi"}
+			if command == "research" {
+				args = append(args, "--no-audit")
+			} else {
+				args = append(args, "--cwd", dir)
+			}
+			if command == "refine" {
+				gitRepo(t, dir)
+				args = append(args, "--verify", "true")
+			}
+			var stdout bytes.Buffer
+			if code, stderr := execute2(t, context.Background(), &stdout, args...); code != 0 {
+				t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, stderr)
+			}
+			rec, _, err := (&runs.Store{Dir: runsDir}).Load(context.Background(), "last")
+			if err != nil || rec.Command != command || !workflowIDPattern.MatchString(rec.WorkflowID) {
+				t.Fatalf("saved run has command %q and workflow_id %q: %v", rec.Command, rec.WorkflowID, err)
+			}
+			data, err := os.ReadFile(os.Getenv("OMNI_TELEMETRY_PATH"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var started, finished int
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var env telemetry.Envelope
+				if err := json.Unmarshal([]byte(line), &env); err != nil {
+					t.Fatal(err)
+				}
+				if env.WorkflowID != rec.WorkflowID {
+					t.Errorf("%s workflow_id = %q, want %q", env.Type, env.WorkflowID, rec.WorkflowID)
+				}
+				switch env.Type {
+				case telemetry.EventWorkflowStarted:
+					started++
+				case telemetry.EventWorkflowFinished:
+					finished++
+				}
+			}
+			if started != 1 || finished != 1 {
+				t.Fatalf("workflow lifecycle: %d starts, %d finishes", started, finished)
+			}
+		})
 	}
 }
 

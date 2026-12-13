@@ -139,19 +139,16 @@ func (s Store) TryEnroll(ctx context.Context, active ActiveExperiment, taskKey, 
 		if err != nil {
 			return err
 		}
-		if taskKey != "" {
-			if prev, exists := st.SeenTaskKeys[taskKey]; exists {
-				st.EnrolledByArm[prev]++
-				if err := saveState(statePath, st); err != nil {
-					return err
-				}
-				enrolled, assignedArm, isRetry = true, prev, true
-				return nil
-			}
-		}
 		reason := ""
 		if active.IsExpired(now) {
 			reason = "expired"
+		} else if prev, exists := st.SeenTaskKeys[taskKey]; taskKey != "" && exists {
+			st.EnrolledByArm[prev]++
+			if err := saveState(statePath, st); err != nil {
+				return err
+			}
+			enrolled, assignedArm, isRetry = true, prev, true
+			return nil
 		} else if active.TargetPerArm > 0 && len(spec.Arms) > 0 {
 			all := true
 			for _, a := range spec.Arms {

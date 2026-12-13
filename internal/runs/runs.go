@@ -46,6 +46,7 @@ const defaultMaxKeep = 50
 // Record is a persisted execution envelope stored in the managed run directory.
 type Record struct {
 	RunID      string          `json:"run_id"`
+	WorkflowID string          `json:"workflow_id,omitempty"`
 	Command    string          `json:"command"`
 	CreatedAt  time.Time       `json:"created_at"`
 	Cwd        string          `json:"cwd,omitempty"`
@@ -134,6 +135,11 @@ func resolveDirForComparison(dir string) string {
 
 // Save atomically persists a command's JSON payload and prunes old records.
 func (s *Store) Save(ctx context.Context, command, cwd string, payload []byte) (Record, string, error) {
+	return s.SaveWithWorkflowID(ctx, command, cwd, "", payload)
+}
+
+// SaveWithWorkflowID persists a run with its telemetry correlation identifier.
+func (s *Store) SaveWithWorkflowID(ctx context.Context, command, cwd, workflowID string, payload []byte) (Record, string, error) {
 	if err := ctx.Err(); err != nil {
 		return Record{}, "", err
 	}
@@ -147,11 +153,12 @@ func (s *Store) Save(ctx context.Context, command, cwd string, payload []byte) (
 	now := time.Now().UTC()
 	runID := fmt.Sprintf("%s-%s-%s", now.Format("20060102T150405.000000Z"), sanitizeSegment(command), randomHex(3))
 	rec := Record{
-		RunID:     runID,
-		Command:   command,
-		CreatedAt: now,
-		Cwd:       cwd,
-		Payload:   append(json.RawMessage(nil), payload...),
+		RunID:      runID,
+		WorkflowID: workflowID,
+		Command:    command,
+		CreatedAt:  now,
+		Cwd:        cwd,
+		Payload:    append(json.RawMessage(nil), payload...),
 	}
 	populateSummary(&rec, payload)
 

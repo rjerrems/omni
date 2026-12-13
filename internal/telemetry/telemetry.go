@@ -34,6 +34,7 @@ const (
 	EventVerifyFinished    = "verify_finished"
 	EventReviewObserved    = "review_observed"
 	EventQuotaTransitioned = "quota_transitioned"
+	EventHumanOutcome      = "human_outcome"
 )
 
 // Envelope wraps exactly one payload pointer matching Type.
@@ -57,6 +58,30 @@ type Envelope struct {
 	VerifyFinished    *VerifyFinishedPayload    `json:"verify_finished,omitempty"`
 	ReviewObserved    *ReviewObservedPayload    `json:"review_observed,omitempty"`
 	QuotaTransitioned *QuotaTransitionedPayload `json:"quota_transitioned,omitempty"`
+	HumanOutcome      *HumanOutcomePayload      `json:"human_outcome,omitempty"`
+}
+
+// HumanOutcomePayload records a closed-set label supplied by a human.
+type HumanOutcomePayload struct {
+	Outcome string `json:"outcome" telemetry:"human_outcome"`
+}
+
+// Validate checks the privacy constraints of an envelope.
+func Validate(env Envelope) error {
+	if (env.Type == EventHumanOutcome) != (env.HumanOutcome != nil) {
+		return errors.New("human_outcome payload must match the event type")
+	}
+	if env.HumanOutcome != nil {
+		if env.WorkflowID == "" {
+			return errors.New("human_outcome requires a workflow_id")
+		}
+		if env.WorkflowStarted != nil || env.WorkflowFinished != nil || env.RouteDecided != nil ||
+			env.AttemptStarted != nil || env.AttemptFinished != nil || env.VerifyFinished != nil ||
+			env.ReviewObserved != nil || env.QuotaTransitioned != nil {
+			return errors.New("human_outcome must be the only payload")
+		}
+	}
+	return validate(reflect.ValueOf(env), "Envelope")
 }
 
 // OuterHarness identifies the agent harness invoking the runner.
@@ -363,6 +388,10 @@ func (e *Emitter) Emit(env Envelope) error {
 	if target == "" {
 		return nil
 	}
+	return e.emit(target, env)
+}
+
+func (e *Emitter) emit(target string, env Envelope) error {
 	env.SchemaVersion = SchemaVersion
 	if env.Timestamp == "" {
 		env.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
@@ -370,7 +399,7 @@ func (e *Emitter) Emit(env Envelope) error {
 	if env.KeyID == "" {
 		env.KeyID = KeyID()
 	}
-	if err := validate(reflect.ValueOf(env), "Envelope"); err != nil {
+	if err := Validate(env); err != nil {
 		return fmt.Errorf("telemetry event rejected: %w", err)
 	}
 	var data []byte
@@ -436,4 +465,13 @@ func (e *Emitter) Emit(env Envelope) error {
 // Emit appends env using the default emitter.
 func Emit(env Envelope) error {
 	return defaultEmitter.Emit(env)
+}
+
+// EmitRequired appends env with the default emitter and requires a destination.
+func EmitRequired(env Envelope) error {
+	target := defaultEmitter.target()
+	if target == "" {
+		return errors.New("telemetry is disabled or has no default path")
+	}
+	return defaultEmitter.emit(target, env)
 }

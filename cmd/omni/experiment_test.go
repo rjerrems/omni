@@ -123,6 +123,47 @@ func TestExperimentStartValidation(t *testing.T) {
 	}
 }
 
+func TestExperimentStartDays(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		flag []string
+		days int // Zero indicates a rejected value.
+	}{
+		{"zero", []string{"--days", "0"}, 0},
+		{"negative", []string{"--days", "-1"}, 0},
+		{"over limit", []string{"--days", "91"}, 0},
+		{"minimum", []string{"--days", "1"}, 1},
+		{"maximum", []string{"--days", "90"}, 90},
+		{"default", nil, 28},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newExpEnv(t)
+			t.Setenv("HOME", e.dir)
+			args := append([]string{"experiment", "start", "builder-effort-ab"}, tc.flag...)
+			code, out, stderr := cli(t, append(args, e.admin()...)...)
+			if tc.days == 0 {
+				if code != 2 || !strings.Contains(out+stderr, "--days must be between 1 and 90") {
+					t.Fatalf("start = %d, stdout=%q, stderr=%q", code, out, stderr)
+				}
+				if _, err := os.Stat(e.exps); !os.IsNotExist(err) {
+					t.Errorf("rejected start config stat = %v, want no file", err)
+				}
+				return
+			}
+			if code != 0 {
+				t.Fatalf("start = %d, stdout=%q, stderr=%q", code, out, stderr)
+			}
+			cfg, err := experiment.LoadConfig(e.exps)
+			if err != nil || cfg.Active == nil {
+				t.Fatalf("load config = %+v, %v", cfg, err)
+			}
+			if got, want := cfg.Active.ExpiresAt.Sub(cfg.Active.StartedAt), time.Duration(tc.days)*24*time.Hour; got != want {
+				t.Errorf("expiry duration = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 const testApproval = `{"verdict":"approve","summary":"ok","findings":[],"inspected_scope":["main.go"],"unverified_areas":[]}`
 
 func gitRepo(t *testing.T, dir string) {

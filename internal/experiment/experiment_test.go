@@ -201,6 +201,63 @@ func TestTryEnroll(t *testing.T) {
 	}
 }
 
+func TestTryEnrollRetryExpiry(t *testing.T) {
+	const control, treatment = "pair:default", "pair:codex_builder"
+	ctx := context.Background()
+	expires := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		at           time.Time
+		bothArmsFull bool
+		wantSkip     string
+	}{
+		{"unexpired at arm cap", expires.Add(-time.Nanosecond), false, ""},
+		{"unexpired at target", expires.Add(-time.Nanosecond), true, ""},
+		{"at expiry", expires, false, "expired"},
+		{"past expiry at target", expires.Add(time.Hour), true, "expired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := Store{Dir: t.TempDir()}
+			active := ActiveExperiment{ID: IDPairRoutingAB, Version: 1, TargetPerArm: 1, ExpiresAt: expires}
+			assign := func(key, arm string) {
+				t.Helper()
+				if ok, got, retry, skip, _, err := st.TryEnroll(ctx, active, key, arm, expires.Add(-time.Hour)); err != nil || !ok || got != arm || retry || skip != "" {
+					t.Fatalf("initial enrollment = %v, %q, %v, %q, %v", ok, got, retry, skip, err)
+				}
+			}
+			assign("seen", control)
+			if tc.bothArmsFull {
+				assign("other", treatment)
+			}
+			wantEnrolled := 1
+			for attempt := 0; attempt < 2; attempt++ {
+				ok, arm, retry, skip, note, err := st.TryEnroll(ctx, active, "seen", treatment, tc.at)
+				if err != nil || skip != tc.wantSkip {
+					t.Fatalf("retry skip = %q, err = %v, want %q", skip, err, tc.wantSkip)
+				}
+				if tc.wantSkip == "" {
+					if !ok || !retry || arm != control || note != "" {
+						t.Fatalf("sticky retry = %v, %q, %v, %q", ok, arm, retry, note)
+					}
+					wantEnrolled++
+				} else if ok || retry || arm != "" || (note != "") != (attempt == 0) {
+					t.Fatalf("expired retry = %v, %q, %v, %q", ok, arm, retry, note)
+				}
+			}
+			state, err := st.ReadState(active.ID, active.Version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.UniqueTasksByArm[control] != 1 || state.EnrolledByArm[control] != wantEnrolled || state.SeenTaskKeys["seen"] != control {
+				t.Errorf("enrollment state = %+v, want %d control enrollments for one task", state, wantEnrolled)
+			}
+			if state.CompletedReason != tc.wantSkip || state.NotifiedComplete != (tc.wantSkip != "") {
+				t.Errorf("completion state = %q, notified=%v", state.CompletedReason, state.NotifiedComplete)
+			}
+		})
+	}
+}
+
 func TestConcurrentStress(t *testing.T) {
 	ctx := context.Background()
 	st := Store{Dir: t.TempDir()}
