@@ -1,6 +1,8 @@
 # Omni Plugin (`/omni`)
 
-Quota-aware multi-model orchestrator plugin powered by the `omni` CLI (`github.com/rjerrems/omni`).
+Companion agent skill and plugin for the `omni` CLI (`github.com/rjerrems/omni`).
+
+`omni` is designed to be driven autonomously by a host coding agent rather than typed directly by a human. This plugin/skill and the `omni` CLI are designed to be installed and used together: the CLI provides deterministic execution contracts (routing, cooldown circuit breakers, Git snapshots/rollback, advisory locking, `--verify` loops, and structured envelopes), while `skills/omni/SKILL.md` gives the host agent the operating manual to choose workflows and tiers, fence task scopes, recover from failures, and report `Run ID`s for human blind outcome tagging (running `omni runs tag` only when the user requests or confirms the ground-truth outcome, never self-tagging `checked_clean` or `critic_ok`).
 
 Check live flags anytime with `omni <command> --help`.
 
@@ -8,9 +10,9 @@ Check live flags anytime with `omni <command> --help`.
 
 - `plugin.json` — Plugin manifest (`name: "omni"`).
 - `rules/AGENTS.md` — Concise opt-in orchestration policy (triggers on `/omni` or explicit multi-model orchestration requests).
-- `skills/omni/SKILL.md` — Concise agent execution manual, guardrails (`G1–G9`), core flags, exit/worktree invariants, and result badges.
-- `skills/omni/references/recipes-and-verify.md` — Subcommand invocation recipes, multi-slice `refine` + `review` workflows, Go `--verify` patterns, and operational traps.
-- `skills/omni/references/routing-and-failover.md` — Full technical reference (model config, classifier, scoring weights, failover, 6-class cooldowns, locks/rollback, experiments, and admin/parsing contracts).
+- `skills/omni/SKILL.md` — Concise agent execution manual, guardrails (`G1–G9`), core flags, exit/worktree invariants, failure recovery, result badges, and blind outcome tagging (`omni runs tag`).
+- `skills/omni/references/recipes-and-verify.md` — Subcommand invocation recipes, multi-slice `refine` + `review` workflows, Go `--verify` patterns, failure recovery, and operational traps.
+- `skills/omni/references/routing-and-failover.md` — Full technical reference (model config, classifier, scoring weights, failover, 6-class cooldowns, locks/rollback, optional lite decider, experiments, and admin/parsing contracts).
 
 ## Installation & Verification
 
@@ -18,13 +20,13 @@ Check live flags anytime with `omni <command> --help`.
    ```sh
    go install github.com/rjerrems/omni/cmd/omni@latest
    ```
-2. **Install this plugin directory** into your agent harness's plugin directory. `plugins/omni/` uses Antigravity's native plugin bundle format (`plugin.json` + `rules/AGENTS.md` + `skills/omni/SKILL.md`; `skills/omni/SKILL.md` can also be used standalone in other Agent Skills harnesses). From a local checkout, keep `~/.gemini/config/plugins/omni` in sync with:
+2. **Install this plugin directory** into your agent harness's plugin directory. `plugins/omni/` uses Antigravity's native plugin bundle format (`plugin.json` + `rules/AGENTS.md` + `skills/omni/SKILL.md` + `skills/omni/references/`; standalone Agent Skills harnesses should load `skills/omni/references/` alongside `skills/omni/SKILL.md`). From a local checkout, keep `~/.gemini/config/plugins/omni` in sync with:
    ```sh
    make install-plugin
    # Or override destination:
    make install-plugin AGY_PLUGIN_DIR=/path/to/plugins/omni
    ```
-3. **Offline CLI configuration & routing readiness** *(verifies local config and routing policy only — does not invoke live provider CLIs)*:
+3. **Offline CLI configuration & routing readiness** *(verifies local config and routing policy only — makes no model calls; `omni status` runs each enabled CLI's `--version` probe)*:
    ```sh
    omni version
    omni status          # reports quota, models, disabled_providers, and clis probes (path/version/hint)
@@ -45,7 +47,7 @@ Route development work (implementation, bug fixes, refactoring, review, and mult
 ## State Layout & Environment Variables
 
 Default state directory: `<UserConfigDir>/omni/` (or `~/.gemini/config/agent-runner/` if that legacy directory already exists; override with `OMNI_HOME`):
-- `models.json` — Model IDs, aliases, tiers, `disabled_providers`, `routing_priors`, `pairing_preference`, role allowlists.
+- `models.json` — Model IDs, aliases, tiers, `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_fallback_providers`, `decision_model`, and role allowlists.
 - `quota.json` — Active cooldown circuits and prompt-cache prefix affinities.
 - `experiments.json` & `experiments/` — Durable `refine`-only A/B config and outcome ledgers.
 - `runs/` — Best-effort persisted run envelopes (capped at 50 global records).
@@ -59,7 +61,9 @@ Default state directory: `<UserConfigDir>/omni/` (or `~/.gemini/config/agent-run
 | `OMNI_RUNS_DIR` | Override persisted `runs/` dir (`off` / `none` disables persistence; `AGENT_RUNNER_RUNS_DIR` also supported) |
 | `OMNI_LOCK_DIR` | Override per-repo `Flock` directory |
 | `OMNI_EXPERIMENT` | Override active experiment (`off` / `none` / `disabled` opts out) |
+| `OMNI_DECISION_MODEL` | Opt-in lite CLI decider (`1`/`true`/`on`/`auto`, `0`/`false`/`off`/`none`, `<provider>`, or `<provider>/<model>`) for `review --dual` semantic dedup and `refine` stall detection (off by default) |
 | `OMNI_CALLER` | Outer harness label recorded in telemetry |
 | `OMNI_TELEMETRY` | Set to `off` / `none` / `false` / `0` to disable local telemetry and key creation |
 | `OMNI_TELEMETRY_PATH` / `OMNI_TELEMETRY_KEY_PATH` | Override telemetry JSONL path / anonymization HMAC key path |
 | `OMNI_CLAUDE_SUBSCRIPTION_ONLY` | Set to `1` to strip Bedrock/Vertex/Foundry/proxy vars when invoking `claude` |
+| `TOKEN_LEDGER_EVENTS_PATH` / `TOKEN_LEDGER_DISABLE` | Opt-in external token-ledger JSONL spool (`TOKEN_LEDGER_DISABLE=1` disables both ledger and telemetry) |
