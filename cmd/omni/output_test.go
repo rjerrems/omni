@@ -169,32 +169,32 @@ func (f fakeReviewExecutor) Execute(ctx context.Context, req provider.Request) p
 	return f.fn(ctx, req)
 }
 
+type triggerableDeadlineContext struct {
+	context.Context
+	done <-chan struct{}
+}
+
+func (c triggerableDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c triggerableDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestCancelledReviewRollbackFailurePreservedInCompactCLIOutput(t *testing.T) {
+	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
 	for _, tc := range []struct {
 		name     string
-		setupCtx func() (context.Context, context.CancelFunc, func())
+		cause    error
+		wantCode int
 	}{
-		{
-			name: "canceled",
-			setupCtx: func() (context.Context, context.CancelFunc, func()) {
-				ctx, cancel := context.WithCancelCause(context.Background())
-				return ctx, func() { cancel(nil) }, func() { cancel(context.Canceled) }
-			},
-		},
-		{
-			name: "terminated",
-			setupCtx: func() (context.Context, context.CancelFunc, func()) {
-				ctx, cancel := context.WithCancelCause(context.Background())
-				return ctx, func() { cancel(nil) }, func() { cancel(proc.ErrTerminate) }
-			},
-		},
-		{
-			name: "timeout",
-			setupCtx: func() (context.Context, context.CancelFunc, func()) {
-				ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-				return ctx, cancel, nil
-			},
-		},
+		{"canceled", context.Canceled, 130},
+		{"terminated", proc.ErrTerminate, 143},
+		{"timeout", context.DeadlineExceeded, 124},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -214,20 +214,28 @@ func TestCancelledReviewRollbackFailurePreservedInCompactCLIOutput(t *testing.T)
 			runGit("add", "main.go")
 			runGit("commit", "-m", "init")
 
-			ctx, cleanup, trigger := tc.setupCtx()
-			defer cleanup()
+			var ctx context.Context
+			var trigger func()
+			if tc.cause == context.DeadlineExceeded {
+				done := make(chan struct{})
+				ctx = triggerableDeadlineContext{Context: context.Background(), done: done}
+				trigger = func() { close(done) }
+			} else {
+				var cancel context.CancelCauseFunc
+				ctx, cancel = context.WithCancelCause(context.Background())
+				defer cancel(nil)
+				trigger = func() { cancel(tc.cause) }
+			}
 
+			executorInvoked := false
 			r := &runner.Runner{
 				Providers: map[string]runner.Executor{
-					"claude": fakeReviewExecutor{fn: func(execCtx context.Context, _ provider.Request) provider.Result {
+					"claude": fakeReviewExecutor{fn: func(context.Context, provider.Request) provider.Result {
+						executorInvoked = true
 						if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
 							t.Fatal(err)
 						}
-						if trigger != nil {
-							trigger()
-						} else {
-							<-execCtx.Done()
-						}
+						trigger()
 						return provider.Result{Response: "partial"}
 					}},
 				},
@@ -240,6 +248,12 @@ func TestCancelledReviewRollbackFailurePreservedInCompactCLIOutput(t *testing.T)
 					Dir:      dir,
 				},
 			})
+			if !executorInvoked {
+				t.Fatalf("Review() returned before invoking the executor: %+v", resp)
+			}
+			if code := proc.CancellationCode(ctx); code != tc.wantCode {
+				t.Fatalf("CancellationCode() = %d, want %d", code, tc.wantCode)
+			}
 			if !resp.RollbackFailed || resp.StopReason != runner.StopReasonRollbackFailed || resp.ReturnCode != int(runner.ExitContractError) {
 				t.Fatalf("Review() = %+v, want RollbackFailed=true, StopReason=%q, ReturnCode=%d", resp, runner.StopReasonRollbackFailed, runner.ExitContractError)
 			}

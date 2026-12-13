@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,6 +149,106 @@ func TestMissingBinary(t *testing.T) {
 	result, err := Run(context.Background(), Spec{Path: "/nonexistent/agent-runner-test"})
 	if err == nil || result.ReturnCode != 127 {
 		t.Fatalf("got %+v, %v", result, err)
+	}
+}
+
+func TestStartWithRetry(t *testing.T) {
+	const path = "/test/command"
+	busy := &os.PathError{Op: "fork/exec", Path: path, Err: syscall.ETXTBSY}
+	for _, tc := range []struct {
+		name           string
+		startErr       error
+		successAttempt int
+		cancelBefore   bool
+		cancelOnWait   int
+		wantAttempts   int
+		wantDelaysMS   []int
+		wantCode       int
+		wantErr        error
+	}{
+		{
+			name:           "transient busy executable",
+			startErr:       busy,
+			successAttempt: 4,
+			wantAttempts:   4,
+			wantDelaysMS:   []int{1, 2, 4},
+		},
+		{
+			name:         "busy executable exhausts capped backoff",
+			startErr:     busy,
+			wantAttempts: 10,
+			wantDelaysMS: []int{1, 2, 4, 8, 16, 32, 50, 50, 50},
+			wantCode:     127,
+			wantErr:      syscall.ETXTBSY,
+		},
+		{
+			name:         "non-retryable error",
+			startErr:     syscall.ENOENT,
+			wantAttempts: 1,
+			wantCode:     127,
+			wantErr:      syscall.ENOENT,
+		},
+		{
+			name:         "canceled before start",
+			cancelBefore: true,
+			wantCode:     143,
+			wantErr:      ErrTerminate,
+		},
+		{
+			name:         "canceled during backoff",
+			startErr:     busy,
+			cancelOnWait: 2,
+			wantAttempts: 2,
+			wantDelaysMS: []int{1, 2},
+			wantCode:     143,
+			wantErr:      ErrTerminate,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			if tc.cancelBefore {
+				cancel(ErrTerminate)
+			}
+			var attempts, stops int
+			var delays []time.Duration
+			code, err := startWithRetry(ctx, path, func() error {
+				attempts++
+				if attempts == tc.successAttempt {
+					return nil
+				}
+				return tc.startErr
+			}, func(delay time.Duration) (<-chan time.Time, func()) {
+				delays = append(delays, delay)
+				ready := make(chan time.Time)
+				if len(delays) == tc.cancelOnWait {
+					// Leave the timer unready so cancellation releases the wait.
+					cancel(ErrTerminate)
+				} else {
+					close(ready)
+				}
+				return ready, func() { stops++ }
+			})
+			if code != tc.wantCode || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("startWithRetry() = (%d, %v), want (%d, %v)", code, err, tc.wantCode, tc.wantErr)
+			}
+			if code == 127 && err.Error() != "start "+path+": "+tc.startErr.Error() {
+				t.Errorf("startWithRetry() error = %q, want start path and original error", err)
+			}
+			if attempts != tc.wantAttempts {
+				t.Errorf("start attempts = %d, want %d", attempts, tc.wantAttempts)
+			}
+			var wantDelays []time.Duration
+			for _, ms := range tc.wantDelaysMS {
+				wantDelays = append(wantDelays, time.Duration(ms)*time.Millisecond)
+			}
+			if !slices.Equal(delays, wantDelays) {
+				t.Errorf("backoff delays = %v, want %v", delays, wantDelays)
+			}
+			if stops != len(wantDelays) {
+				t.Errorf("timers stopped = %d, want %d", stops, len(wantDelays))
+			}
+		})
 	}
 }
 
