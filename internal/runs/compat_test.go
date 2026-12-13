@@ -56,6 +56,9 @@ func TestV010RunsCompatibility(t *testing.T) {
 	if lastRec.RunID != reviewID {
 		t.Errorf("Load(last) RunID = %q, want %q", lastRec.RunID, reviewID)
 	}
+	if lastRec.WorkflowID != "" {
+		t.Errorf("legacy WorkflowID = %q, want empty", lastRec.WorkflowID)
+	}
 
 	refineRec, refineFile, err := store.Load(ctx, refineID)
 	if err != nil {

@@ -302,12 +302,15 @@ func (r *Runner) Run(ctx context.Context, req Request) (out Response) {
 	return r.execute(ctx, req, route, start)
 }
 
+// NewWorkflowID allocates an identifier callers can persist before dispatch.
+func NewWorkflowID() string { return newWorkflowID() }
+
 // newWorkflowID returns a random identifier shared by every attempt of one
 // workflow, so ledger events from refine rounds or dual branches can be joined.
 func newWorkflowID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("wf-%d", time.Now().UnixNano())
+		return fmt.Sprintf("wf-%016x", uint64(time.Now().UnixNano()))
 	}
 	return "wf-" + hex.EncodeToString(b)
 }

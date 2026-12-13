@@ -391,7 +391,7 @@ func normalizeCancelledValue(ctx context.Context, value any, code int) (any, int
 }
 
 // persistRunRecord saves an already-normalized value; nil store means persistence is off.
-func persistRunRecord(stderr io.Writer, store *runs.Store, command, cwd string, value any, ndjson bool) (runs.Record, string) {
+func persistRunRecord(stderr io.Writer, store *runs.Store, command string, req runner.Request, value any, ndjson bool) (runs.Record, string) {
 	payload, err := json.Marshal(value)
 	if err != nil {
 		if store != nil {
@@ -399,18 +399,20 @@ func persistRunRecord(stderr io.Writer, store *runs.Store, command, cwd string, 
 		}
 		return runs.Record{}, ""
 	}
+	record := runs.Record{Command: command, WorkflowID: req.WorkflowID, Payload: payload}
 	if store == nil {
-		return runs.Record{Command: command, Payload: payload}, ""
+		return record, ""
 	}
+	cwd := req.Dir
 	if cwd == "" {
 		if wd, wdErr := os.Getwd(); wdErr == nil {
 			cwd = wd
 		}
 	}
-	rec, runFile, err := store.Save(context.Background(), command, cwd, payload)
+	rec, runFile, err := store.SaveWithWorkflowID(context.Background(), command, cwd, req.WorkflowID, payload)
 	if err != nil {
 		warnRunRecord(stderr, ndjson, fmt.Sprintf("save run record: %v", err))
-		return runs.Record{Command: command, Payload: payload}, ""
+		return record, ""
 	}
 	return rec, runFile
 }

@@ -13,11 +13,12 @@ import (
 func TestStoreSaveLoadListAndPrune(t *testing.T) {
 	ctx := context.Background()
 	store := &Store{Dir: filepath.Join(t.TempDir(), "runs"), MaxKeep: 3}
+	const workflowID = "wf-0123456789abcdef"
 
 	var savedIDs []string
 	for i := 0; i < 4; i++ {
 		payload := []byte(`{"ok":true,"returncode":0,"stop_reason":"ok","duration_s":1.5,"tokens_used":42}`)
-		rec, path, err := store.Save(ctx, "dual", "/tmp/repo", payload)
+		rec, path, err := store.SaveWithWorkflowID(ctx, "dual", "/tmp/repo", workflowID, payload)
 		if err != nil {
 			t.Fatalf("Save(%d): %v", i, err)
 		}
@@ -42,6 +43,9 @@ func TestStoreSaveLoadListAndPrune(t *testing.T) {
 	}
 	if lastRec.RunID != listed[0].RunID {
 		t.Fatalf("Load(last) RunID = %q, want %q", lastRec.RunID, listed[0].RunID)
+	}
+	if lastRec.WorkflowID != workflowID || listed[0].WorkflowID != workflowID {
+		t.Fatalf("workflow IDs after save = %q (load), %q (list), want %q", lastRec.WorkflowID, listed[0].WorkflowID, workflowID)
 	}
 
 	if _, _, err := store.Load(ctx, "../escape"); err == nil {

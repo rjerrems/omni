@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -13,6 +14,19 @@ import (
 	"github.com/rjerrems/omni/internal/quota"
 	"github.com/rjerrems/omni/internal/telemetry"
 )
+
+func TestAllocateWorkflowIDsPreservesCallerID(t *testing.T) {
+	t.Setenv("OMNI_ROOT_WORKFLOW_ID", "")
+	t.Setenv("OMNI_PARENT_WORKFLOW_ID", "")
+	id := NewWorkflowID()
+	if !regexp.MustCompile(`^wf-[0-9a-f]{16}$`).MatchString(id) {
+		t.Fatalf("NewWorkflowID() = %q", id)
+	}
+	req := allocateWorkflowIDs(Request{WorkflowID: id})
+	if req.WorkflowID != id || req.RootWorkflowID != id {
+		t.Fatalf("workflow IDs = %q, %q, want %q for both", req.WorkflowID, req.RootWorkflowID, id)
+	}
+}
 
 func readTelemetry(t *testing.T, path string) []telemetry.Envelope {
 	t.Helper()

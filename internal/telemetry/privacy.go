@@ -66,6 +66,25 @@ var errorCodes = map[string]bool{
 	CodeProviderKilled: true,
 }
 
+// IsValidHumanOutcome reports whether outcome is in the closed set.
+func IsValidHumanOutcome(outcome string) bool {
+	return HumanOutcomeDimension(outcome) != ""
+}
+
+// HumanOutcomeDimension returns the dimension of an allowed outcome, or "".
+func HumanOutcomeDimension(outcome string) string {
+	switch outcome {
+	case "shipped", "reverted":
+		return "disposition"
+	case "checked_clean", "silent_bug":
+		return "correctness"
+	case "critic_ok", "critic_noise":
+		return "critic_quality"
+	default:
+		return ""
+	}
+}
+
 var (
 	identRe = regexp.MustCompile(`^[a-zA-Z0-9._:/@-]{1,64}$`)
 	slugRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
@@ -277,6 +296,12 @@ func validate(v reflect.Value, path string) error {
 }
 
 func validateString(s, tag, path string) error {
+	if tag == "human_outcome" {
+		if !IsValidHumanOutcome(s) {
+			return fmt.Errorf("%s: invalid human outcome", path)
+		}
+		return nil
+	}
 	if s == "" {
 		return nil
 	}

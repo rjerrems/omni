@@ -16,7 +16,7 @@ import (
 	"github.com/rjerrems/omni/internal/router"
 )
 
-const experimentUsage = "Usage: omni experiment [status|start <id>|stop] [--experiments-file PATH] [--quota-file PATH] [--models-file PATH] [--target N] [--days N] [--salt S] [--json]"
+const experimentUsage = "Usage: omni experiment [status|start <id>|stop] [--experiments-file PATH] [--quota-file PATH] [--models-file PATH] [--target N] [--days 1..90] [--salt S] [--json]"
 
 func runExperiment(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	jsonOutput := wantsJSON(append([]string{"experiment"}, args...))
@@ -34,7 +34,7 @@ func runExperiment(ctx context.Context, args []string, stdout, stderr io.Writer)
 	fs.BoolVar(&jsonOutput, "json", true, "emit JSON errors (experiment output is always JSON)")
 	if action == "start" {
 		fs.IntVar(&target, "target", 150, "unique tasks per arm before the experiment is capped")
-		fs.IntVar(&days, "days", 28, "days until expiry (0 = no expiry)")
+		fs.IntVar(&days, "days", 28, "days until expiry (1..90)")
 		fs.StringVar(&salt, "salt", "", "assignment salt (default: current UTC timestamp)")
 	}
 	fs.Usage = func() {}
@@ -58,7 +58,10 @@ func runExperiment(ctx context.Context, args []string, stdout, stderr io.Writer)
 		}
 	case "start":
 		if len(positional) != 1 {
-			return emitError(ctx, stdout, stderr, jsonOutput, 2, fmt.Errorf("usage: omni experiment start <id> [--target N] [--days N] [--salt S]"))
+			return emitError(ctx, stdout, stderr, jsonOutput, 2, fmt.Errorf("usage: omni experiment start <id> [--target N] [--days 1..90] [--salt S]"))
+		}
+		if days < 1 || days > 90 {
+			return emitError(ctx, stdout, stderr, jsonOutput, 2, fmt.Errorf("--days must be between 1 and 90"))
 		}
 	default:
 		return emitError(ctx, stdout, stderr, jsonOutput, 2, fmt.Errorf("unknown experiment action %q", action))
@@ -100,16 +103,10 @@ func runExperiment(ctx context.Context, args []string, stdout, stderr io.Writer)
 		if target < 0 {
 			return emitError(ctx, stdout, stderr, jsonOutput, 2, fmt.Errorf("--target must not be negative"))
 		}
-		if days < 0 {
-			return emitError(ctx, stdout, stderr, jsonOutput, 2, fmt.Errorf("--days must not be negative"))
-		}
 		if salt == "" {
 			salt = now.Format("20060102t150405z")
 		}
-		var expires time.Time
-		if days > 0 {
-			expires = now.Add(time.Duration(days) * 24 * time.Hour)
-		}
+		expires := now.Add(time.Duration(days) * 24 * time.Hour)
 		cfg := experiment.Config{Active: &experiment.ActiveExperiment{
 			ID: spec.ID, Version: spec.Version, Subcommands: spec.Subcommands, Salt: salt,
 			StartedAt: now, ExpiresAt: expires, TargetPerArm: target, ConfigHash: cfgHash, Owner: "local",

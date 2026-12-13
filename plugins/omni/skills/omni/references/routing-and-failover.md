@@ -113,13 +113,14 @@ Config: `<StateDir>/experiments.json` (adjacent to `quota.json`, untouched by `m
 
 ## 8. Complete Admin, Output & Parsing Contract
 
-- **Argument parsing**: Flags may be interspersed before/after positionals; everything after `--` is positional. Boolean flags require `--flag=false`. `runs` and `experiment` require their action (`list`/`show`/`start`/`stop`) before flags.
+- **Argument parsing**: Flags may be interspersed before/after positionals; everything after `--` is positional. Boolean flags require `--flag=false`. `runs` (`list`/`show`/`tag`) and `experiment` (`status`/`start`/`stop`) require their action before flags.
 - **Cwd vs `-C`**: `-f`/`--prompt-file`, `--schema`, `-o`/`--output-file`, `--quota-file`, `--models-file`, `--experiments-file` resolve relative to parent cwd; `--context-file`, `--git-diff`, `--verify` resolve relative to `-C`.
 - **Admin subcommands**:
   - `status [--quota-file PATH] [--models-file PATH] [--experiments-file PATH] [--json]`
   - `quota [status|reset] [--quota-file PATH] [--json]`
   - `models [status|sync] [--models-file PATH] [--quota-file PATH] [--json]`
-  - `experiment [status|start <id>|stop] [--experiments-file PATH] [--quota-file PATH] [--models-file PATH] [--target N] [--days N] [--salt S] [--json]`
+  - `experiment [status|start <id>|stop] [--experiments-file PATH] [--quota-file PATH] [--models-file PATH] [--target N] [--days 1..90] [--salt S] [--json]`
   - `runs [list|show [run_id|last]] [--limit N] [--section all|summary|response|synthesis|results|findings|verification|claims|attempts] [--format report|json] [--json] [--quota-file PATH]`
+  - `runs tag <run_id|last|wf-<hex16>> --outcome shipped|reverted|checked_clean|silent_bug|critic_ok|critic_noise [--json] [--quota-file PATH]`
   - `telemetry report [--telemetry-file PATH] [--experiments-dir PATH] [--quota-file PATH] [--since DURATION] [--json]`
   - `version`

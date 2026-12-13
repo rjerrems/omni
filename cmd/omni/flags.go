@@ -208,10 +208,12 @@ func interspersed(fs *flag.FlagSet, args []string) []string {
 		if isBool && boolValue.IsBoolFlag() {
 			continue
 		}
-		if i+1 < len(args) {
-			i++
-			flags = append(flags, args[i])
+		if i+1 == len(args) {
+			// Leave a missing flag value for flag.Parse to reject.
+			return flags
 		}
+		i++
+		flags = append(flags, args[i])
 	}
 	return append(append(flags, "--"), positional...)
 }
@@ -274,7 +276,7 @@ var valueTakingFlags = map[string]bool{
 	"min-severity": true, "max-tokens": true, "phase-timeout": true,
 	"progress": true, "critic-model": true, "critic-tier": true,
 	"builder-effort": true, "critic-effort": true, "role": true,
-	"caller": true, "experiment": true, "format": true,
+	"caller": true, "experiment": true, "format": true, "outcome": true,
 }
 
 // scanFlags iterates over flag arguments in args[1:] before "--",

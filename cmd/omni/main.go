@@ -98,7 +98,7 @@ Commands:
   quota     Show or reset persistent quota state (status|reset)
   status    Show active quota state and model configuration
   models    Show or sync active model configuration (status|sync)
-  runs      List or inspect saved execution runs (list|show)
+  runs      List, inspect, or tag execution runs (list|show|tag)
   experiment Manage default-on A/B experiments (status|start|stop)
   telemetry Summarize local telemetry (report)
   version   Print the omni version
@@ -511,6 +511,9 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 	ndjson := progress == "ndjson"
+	if command != "route" {
+		req.WorkflowID = runner.NewWorkflowID()
+	}
 
 	if command == "review" {
 		if req.Schema != nil {
@@ -519,14 +522,14 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		response := r.Review(ctx, runner.ReviewRequest{Request: req, Dual: dualReview, Author: author, ContextFiles: contextFiles, GitDiff: gitDiff, GitDiffBase: gitDiffBase, MinSeverity: minSeverity})
 		response, code := normalizeReviewResponse(ctx, response)
 		rollbackFailed = response.RollbackFailed || response.StopReason == runner.StopReasonRollbackFailed
-		savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req.Dir, response, ndjson)
+		savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req, response, ndjson)
 		return publishFormattedOrJSON(ctx, stdout, origStdout, stderr, outputFile, formatFlag, savedRecord, savedRunFile, response, code)
 	}
 	if command == "research" {
 		response := r.Research(ctx, runner.ResearchRequest{Request: req, NoAudit: researchNoAudit})
 		response, code := normalizeTyped(ctx, response, response.ReturnCode)
 		rollbackFailed = response.RollbackFailed || response.StopReason == runner.StopReasonRollbackFailed
-		savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req.Dir, response, ndjson)
+		savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req, response, ndjson)
 		if formatFlag == "report" || formatFlag == "summary" || jsonOutput {
 			return publishFormattedOrJSON(ctx, stdout, origStdout, stderr, outputFile, formatFlag, savedRecord, savedRunFile, response, code)
 		}
@@ -562,7 +565,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		})
 		response, code := normalizeTyped(ctx, response, response.ReturnCode)
 		rollbackFailed = response.RollbackFailed || response.StopReason == runner.StopReasonRollbackFailed
-		savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req.Dir, response, ndjson)
+		savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req, response, ndjson)
 		return publishFormattedOrJSON(ctx, stdout, origStdout, stderr, outputFile, formatFlag, savedRecord, savedRunFile, response, code)
 	}
 	req.ContextFiles = contextFiles
@@ -586,7 +589,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		response := r.Dual(ctx, dualReq)
 		response, code := normalizeTyped(ctx, response, response.ReturnCode)
 		rollbackFailed = response.RollbackFailed || response.StopReason == runner.StopReasonRollbackFailed
-		savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req.Dir, response, ndjson)
+		savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req, response, ndjson)
 		if formatFlag == "report" || formatFlag == "summary" || jsonOutput {
 			return publishFormattedOrJSON(ctx, stdout, origStdout, stderr, outputFile, formatFlag, savedRecord, savedRunFile, response, code)
 		}
@@ -622,7 +625,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	response, code := normalizeTyped(ctx, response, response.ReturnCode)
 	response.ReturnCode = code
 	rollbackFailed = response.RollbackFailed || response.StopReason == runner.StopReasonRollbackFailed
-	savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req.Dir, response, ndjson)
+	savedRecord, savedRunFile = persistRunRecord(stderr, runStore, command, req, response, ndjson)
 	if formatFlag == "report" || formatFlag == "summary" || jsonOutput {
 		return publishFormattedOrJSON(ctx, stdout, origStdout, stderr, outputFile, formatFlag, savedRecord, savedRunFile, response, code)
 	}

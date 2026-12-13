@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-var allowedTags = map[string]bool{"enum": true, "hex": true, "version": true, "slug": true, "arm": true, "rfc3339": true}
+var allowedTags = map[string]bool{"enum": true, "hex": true, "version": true, "slug": true, "arm": true, "rfc3339": true, "human_outcome": true}
 
 func walkType(t *testing.T, typ reflect.Type, path string, seen map[reflect.Type]bool) {
 	t.Helper()
@@ -48,6 +48,50 @@ func walkType(t *testing.T, typ reflect.Type, path string, seen map[reflect.Type
 
 func TestEnvelopeStringFieldsAreTagged(t *testing.T) {
 	walkType(t, reflect.TypeOf(Envelope{}), "Envelope", map[reflect.Type]bool{})
+}
+
+func TestHumanOutcomeValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	t.Setenv("OMNI_TELEMETRY_PATH", path)
+	t.Setenv("OMNI_TELEMETRY_KEY_PATH", filepath.Join(filepath.Dir(path), "key"))
+	t.Setenv("OMNI_TELEMETRY", "on")
+	t.Setenv("TOKEN_LEDGER_DISABLE", "0")
+	const workflowID = "wf-0123456789abcdef"
+	for outcome, want := range map[string]string{
+		"shipped": "disposition", "reverted": "disposition",
+		"checked_clean": "correctness", "silent_bug": "correctness",
+		"critic_ok": "critic_quality", "critic_noise": "critic_quality",
+		"": "", "private_text": "", "SHIPPED": "", "shipped ": "", "customer report": "",
+	} {
+		env := Envelope{Type: EventHumanOutcome, WorkflowID: workflowID, HumanOutcome: &HumanOutcomePayload{Outcome: outcome}}
+		valid := want != ""
+		if got := HumanOutcomeDimension(outcome); got != want || IsValidHumanOutcome(outcome) != valid {
+			t.Errorf("outcome %q has dimension %q, want %q", outcome, got, want)
+		}
+		if err := Validate(env); (err == nil) != valid {
+			t.Errorf("Validate outcome %q = %v, want valid = %t", outcome, err, valid)
+		}
+		if err := EmitRequired(env); (err == nil) != valid {
+			t.Errorf("EmitRequired outcome %q = %v, want valid = %t", outcome, err, valid)
+		}
+	}
+	for _, env := range []Envelope{
+		{Type: EventHumanOutcome, WorkflowID: workflowID},
+		{Type: EventHumanOutcome, HumanOutcome: &HumanOutcomePayload{Outcome: "shipped"}},
+		{Type: EventWorkflowStarted, WorkflowID: workflowID, HumanOutcome: &HumanOutcomePayload{Outcome: "shipped"}},
+		{Type: EventHumanOutcome, WorkflowID: workflowID, HumanOutcome: &HumanOutcomePayload{Outcome: "shipped"}, WorkflowStarted: &WorkflowStartedPayload{Arm: "private_arm"}},
+	} {
+		if err := EmitRequired(env); err == nil {
+			t.Errorf("accepted invalid human outcome envelope: %+v", env)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(string(data), "\n"); lines != 6 || strings.Contains(string(data), "private_") {
+		t.Fatalf("unexpected telemetry events:\n%s", data)
+	}
 }
 
 func TestFingerprintDeterminismAndDomainSeparation(t *testing.T) {
