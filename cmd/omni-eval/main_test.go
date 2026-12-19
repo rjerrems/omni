@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -23,6 +24,7 @@ func TestCLIArguments(t *testing.T) {
 	}{
 		{"help", []string{"--help"}, 0, "Usage of omni-eval"},
 		{"help marks skip flag deprecated", []string{"--help"}, 0, "deprecated: skip live citation checks"},
+		{"help documents semantic judge", []string{"-help"}, 0, "\n  -semantic-judge\n"},
 		{"conflicting citation flags", []string{"--check-urls=true", "--skip-url-check=true"}, 2, "--check-urls and --skip-url-check are mutually exclusive"},
 		{"unknown flag", []string{"--unknown"}, 2, "flag provided but not defined"},
 		{"invalid mode", []string{"--mode", "unknown"}, 2, "invalid mode"},
@@ -37,6 +39,48 @@ func TestCLIArguments(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := runMain(t.Context(), tc.args, &stdout, &stderr); code != tc.code || !strings.Contains(stderr.String(), tc.want) {
 				t.Errorf("code=%d, want %d, stdout=%q, stderr=%q", code, tc.code, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+func TestCLISemanticJudgePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		env, flag string
+		want      bool
+	}{
+		{env: ""},
+		{env: "0"},
+		{env: "false"},
+		{env: "no"},
+		{env: "off"},
+		{env: "unexpected"},
+		{env: "1", want: true},
+		{env: "true", want: true},
+		{env: "YES", want: true},
+		{env: "on", want: true},
+		{env: "  TrUe  ", want: true},
+		{env: "1", flag: "-semantic-judge=false"},
+		{env: "", flag: "-semantic-judge=true", want: true},
+		{env: "0", flag: "-semantic-judge=true", want: true},
+	} {
+		t.Run(tc.env+"/"+tc.flag, func(t *testing.T) {
+			t.Setenv("OMNI_EVAL_SEMANTIC_JUDGE", tc.env)
+			args := []string{"-manifest", "manifest.json", "-out", t.TempDir()}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			called := false
+			runSuite := func(_ context.Context, cfg eval.SuiteConfig) (eval.SuiteResult, error) {
+				called = true
+				if got := cfg.SemanticJudge != nil; got != tc.want {
+					t.Errorf("semantic judge enabled = %v, want %v", got, tc.want)
+				}
+				return eval.SuiteResult{}, nil
+			}
+			var stdout, stderr bytes.Buffer
+			if code := runMainWithSuite(t.Context(), args, &stdout, &stderr, runSuite); code != 0 || !called {
+				t.Fatalf("code = %d, suite called = %v, stderr = %q", code, called, &stderr)
 			}
 		})
 	}
@@ -105,6 +149,7 @@ func TestCLIValidate(t *testing.T) {
 func TestCLIScorecard(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("OMNI_EVAL_SEMANTIC_JUDGE", "0")
 	writeFile(t, filepath.Join(dir, "omni"), "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"response\":\"evidence https://example.invalid/citation\",\"provider\":\"codex\",\"model\":\"omni-model\"}'\n", 0o755)
 	writeFile(t, filepath.Join(dir, "agy"), "#!/bin/sh\nomni --version || :\nprintf '%s\\n' '{\"result\":\"evidence\"}'\n", 0o755)
 	client := http.DefaultClient

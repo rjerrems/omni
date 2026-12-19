@@ -209,7 +209,29 @@ func (r *Runner) Review(ctx context.Context, review ReviewRequest) (out ReviewRe
 		out.Response = failure(req, 2, err)
 		return out
 	}
-	first, report := r.reviewOne(ctx, req, minimum)
+	// Classify once so dual reviews and report_repair retries reuse the same task.
+	var classifyUsage Response
+	classified := r.classifySemantic(ctx, cfg, req, router.ClassifyText(taskObjective(req)), &classifyUsage)
+	req.classifiedTask = &classified
+	firstReq := req
+	if req.MaxTokens > 0 {
+		if classifyUsage.TokensUsed >= req.MaxTokens {
+			spent := Response{TokensUsed: classifyUsage.TokensUsed, Warnings: classifyUsage.Warnings}
+			if classifyUsage.CostUSD != nil {
+				addDecisionCost(&spent, *classifyUsage.CostUSD)
+			}
+			out.Response = spent
+			out.OK, out.ReturnCode, out.StopReason = false, 4, "max_tokens"
+			return out
+		}
+		firstReq.MaxTokens = req.MaxTokens - classifyUsage.TokensUsed
+	}
+	first, report := r.reviewOne(ctx, firstReq, minimum)
+	if classifyUsage.CostUSD != nil {
+		addDecisionCost(&first, *classifyUsage.CostUSD)
+	}
+	first.TokensUsed += classifyUsage.TokensUsed
+	first.Warnings = append(classifyUsage.Warnings, first.Warnings...)
 	out.Response = first
 	if !first.OK {
 		return out
@@ -257,6 +279,13 @@ func (r *Runner) Review(ctx context.Context, review ReviewRequest) (out ReviewRe
 			}
 			r.emitReviewObserved(req, "merged", nil, aggregateVerdict(out.Reports), out.Findings, false)
 		}
+	}
+	deciderReq := req
+	deciderReq.Exclude = review.Exclude
+	out.Findings = r.calibrateFindings(ctx, cfg, deciderReq, &out.Response, diff, minimum, out.Findings, 0)
+	if req.MaxTokens > 0 && out.TokensUsed > req.MaxTokens {
+		out.OK, out.ReturnCode, out.StopReason, out.Error = false, int(ExitMaxRounds), StopReasonMaxTokens, "token budget exceeded"
+		return out
 	}
 	out.ReturnCode, out.OK, out.StopReason = 0, true, "ok"
 	if len(gated(out.Findings, minimum)) != 0 {
@@ -341,6 +370,10 @@ Return only the required ReviewReport JSON. Use approve only for zero findings a
 				return combined, ReviewReport{}
 			}
 			req.MaxTokens -= response.TokensUsed
+		}
+		if req.rawModel == nil {
+			raw := req.Model
+			req.rawModel = &raw
 		}
 		req.Provider, req.Model, req.NoFallback = response.Provider, response.Model, true
 		req.ignoreAdapterCooldown = true

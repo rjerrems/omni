@@ -156,7 +156,7 @@ func resolveExperimentWithConfig(flagValue string, flagExplicit bool, environ []
 
 func addRefineFlags(fs *flag.FlagSet, req *runner.RefineRequest, verify *stringsFlag, minSeverity *string, maxRounds *int) {
 	fs.StringVar(&req.CriticModel, "critic-model", "", "critic model from an orthogonal provider family")
-	fs.StringVar(&req.CriticTier, "critic-tier", "auto", "critic routing tier: auto, fast, balanced, deep")
+	fs.StringVar(&req.CriticTier, "critic-tier", "auto", "critic routing tier: auto, fast, balanced, deep (auto uses deep for non-simple high-risk tasks when Vertex decisions are enabled and no critic model is pinned)")
 	fs.StringVar(&req.BuilderEffort, "builder-effort", "", "builder reasoning effort override: low, medium, high, xhigh, max")
 	fs.StringVar(&req.CriticEffort, "critic-effort", "", "critic reasoning effort override: low, medium, high, xhigh, max")
 	fs.Var(verify, "verify", "verification shell command (repeatable, refine only)")

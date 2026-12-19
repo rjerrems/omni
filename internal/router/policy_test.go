@@ -2336,3 +2336,253 @@ func TestRoleFallbackProviders(t *testing.T) {
 		})
 	}
 }
+
+func TestQuotaReserveGating(t *testing.T) {
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	newCfg := func(balance bool) *provider.ModelConfig {
+		cfg := provider.DefaultModelConfig()
+		cfg.RoleMinRemainingQuota = map[string]map[string]map[string]float64{
+			"builder": {
+				"claude": {"seven_day": 0.20},
+			},
+		}
+		if balance {
+			cfg.BalanceRoles = []string{"builder"}
+		}
+		return &cfg
+	}
+	winState := func(util float64, resetsAt time.Time) quota.State {
+		return quota.State{
+			Windows: map[string]map[string]quota.Window{
+				"claude": {
+					"seven_day": {
+						Utilization: util,
+						ResetsAt:    resetsAt,
+						UpdatedAt:   now,
+					},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name           string
+		role           string
+		options        Options
+		state          quota.State
+		wantProviders  []string
+		wantExcluded   map[string]ExcludeReason
+		wantFirstOneOf []string
+	}{
+		{
+			name:          "unpinned builder excludes claude below 20% remaining",
+			role:          "builder",
+			options:       Options{Tier: "balanced", Config: newCfg(false)},
+			state:         winState(0.81, now.Add(24*time.Hour)),
+			wantProviders: []string{"codex", "agy"},
+			wantExcluded:  map[string]ExcludeReason{"claude": ReasonQuotaReserve},
+		},
+		{
+			name:          "critic remains eligible when builder reserve triggered",
+			role:          "critic",
+			options:       Options{Tier: "balanced", Config: newCfg(false)},
+			state:         winState(0.81, now.Add(24*time.Hour)),
+			wantProviders: []string{"claude", "codex"},
+		},
+		{
+			name:          "review remains eligible when builder reserve triggered",
+			role:          "review",
+			options:       Options{Tier: "balanced", Config: newCfg(false)},
+			state:         winState(0.81, now.Add(24*time.Hour)),
+			wantProviders: []string{"claude", "codex"},
+		},
+		{
+			name:          "dual remains eligible when builder reserve triggered",
+			role:          "dual",
+			options:       Options{Tier: "balanced", Config: newCfg(false)},
+			state:         winState(0.81, now.Add(24*time.Hour)),
+			wantProviders: []string{"claude", "codex"},
+		},
+		{
+			name:          "exact boundary 0.80 with minRemaining 0.20 is allowed",
+			role:          "builder",
+			options:       Options{Tier: "balanced", Config: newCfg(false)},
+			state:         winState(0.80, now.Add(24*time.Hour)),
+			wantProviders: []string{"claude", "codex", "agy"},
+		},
+		{
+			name:          "expired window allows claude again",
+			role:          "builder",
+			options:       Options{Tier: "balanced", Config: newCfg(false)},
+			state:         winState(0.95, now),
+			wantProviders: []string{"claude", "codex", "agy"},
+		},
+		{
+			name:          "explicit provider pin overrides reserve gate",
+			role:          "builder",
+			options:       Options{Tier: "balanced", Provider: "claude", Config: newCfg(false)},
+			state:         winState(0.95, now.Add(24*time.Hour)),
+			wantProviders: []string{"claude", "codex", "agy"},
+		},
+		{
+			name:          "explicit model pin overrides reserve gate",
+			role:          "builder",
+			options:       Options{Tier: "balanced", Model: "sonnet", Config: newCfg(false)},
+			state:         winState(0.95, now.Add(24*time.Hour)),
+			wantProviders: []string{"claude", "codex", "agy"},
+		},
+		{
+			name:    "hard cooldown takes precedence over quota reserve",
+			role:    "builder",
+			options: Options{Tier: "balanced", Config: newCfg(false)},
+			state: quota.State{
+				Entries: map[string]quota.Entry{
+					"claude/*": {Until: now.Add(time.Hour)},
+				},
+				Windows: winState(0.95, now.Add(24*time.Hour)).Windows,
+			},
+			wantProviders: []string{"codex", "agy"},
+			wantExcluded:  map[string]ExcludeReason{"claude": ReasonCooldownProv},
+		},
+		{
+			name:          "internal provider preference does not bypass quota reserve",
+			role:          "builder",
+			options:       Options{Tier: "balanced", Provider: "claude", InternalProviderPreference: true, Config: newCfg(false)},
+			state:         winState(0.95, now.Add(24*time.Hour)),
+			wantProviders: []string{"codex", "agy"},
+			wantExcluded:  map[string]ExcludeReason{"claude": ReasonQuotaReserve},
+		},
+		{
+			name:          "explicit pin does not exempt fallback candidate from quota reserve",
+			role:          "builder",
+			options:       Options{Tier: "balanced", Provider: "codex", Config: newCfg(false)},
+			state:         winState(0.95, now.Add(24*time.Hour)),
+			wantProviders: []string{"codex", "agy"},
+			wantExcluded:  map[string]ExcludeReason{"claude": ReasonQuotaReserve},
+		},
+		{
+			name: "explicit pin exempts pinned provider only while fallback still respects reserve",
+			role: "builder",
+			options: Options{Tier: "balanced", Provider: "claude", Config: func() *provider.ModelConfig {
+				cfg := newCfg(false)
+				cfg.RoleMinRemainingQuota["builder"]["codex"] = map[string]float64{"seven_day": 0.20}
+				return cfg
+			}()},
+			state: quota.State{
+				Windows: map[string]map[string]quota.Window{
+					"claude": {"seven_day": {Utilization: 0.95, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now}},
+					"codex":  {"seven_day": {Utilization: 0.95, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now}},
+				},
+			},
+			wantProviders: []string{"claude", "agy"},
+			wantExcluded:  map[string]ExcludeReason{"codex": ReasonQuotaReserve},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := tc.options
+			opts.Role = tc.role
+			ex, err := Explain(Task{Kind: "coding", Complexity: "medium"}, opts, tc.state, now)
+			if err != nil {
+				t.Fatalf("Explain() error = %v", err)
+			}
+			got := make([]string, len(ex.Candidates))
+			for i, c := range ex.Candidates {
+				got[i] = c.Provider
+			}
+			for _, wantProv := range tc.wantProviders {
+				if !slices.Contains(got, wantProv) {
+					t.Fatalf("Explain() candidates = %v, missing %q (excluded=%+v)", got, wantProv, ex.Excluded)
+				}
+			}
+			if len(got) != len(tc.wantProviders) {
+				t.Fatalf("Explain() candidates = %v, want %v", got, tc.wantProviders)
+			}
+			for prov, wantReason := range tc.wantExcluded {
+				found := false
+				for _, e := range ex.Excluded {
+					if e.Provider == prov && e.Reason == wantReason {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("Explain() excluded = %+v, want %s excluded with %q", ex.Excluded, prov, wantReason)
+				}
+			}
+		})
+	}
+
+	t.Run("BalanceRoles rotates across remaining providers when claude excluded", func(t *testing.T) {
+		state := winState(0.90, now.Add(24*time.Hour))
+		cfg := newCfg(true)
+		seenFirst := make(map[string]bool)
+		for i := 0; i < 30; i++ {
+			cands, err := Candidates(Task{Kind: "coding", Complexity: "medium"}, Options{
+				Role:           "builder",
+				Tier:           "balanced",
+				ExperimentSeed: fmt.Sprintf("seed-%d", i),
+				Config:         cfg,
+			}, state, now)
+			if err != nil {
+				t.Fatalf("Candidates() error = %v", err)
+			}
+			if len(cands) != 2 {
+				t.Fatalf("Candidates() len = %d, want 2 (%+v)", len(cands), cands)
+			}
+			for _, c := range cands {
+				if c.Provider == "claude" {
+					t.Fatalf("unexpected claude in balanced candidates: %+v", cands)
+				}
+			}
+			seenFirst[cands[0].Provider] = true
+		}
+		if !seenFirst["codex"] || !seenFirst["agy"] {
+			t.Fatalf("BalanceRoles did not rotate across codex and agy: %v", seenFirst)
+		}
+	})
+}
+
+func TestAGYRoleTierSuffixPreservation(t *testing.T) {
+	cfg := provider.DefaultModelConfig()
+	agy := cfg.ProviderModels["agy"]
+	agy.RoleTiers = map[string]map[string]string{
+		"builder": {"deep": "gemini-4-neon-medium"},
+		"review":  {"balanced": "gemini-4-neon-medium"},
+		"dual":    {"deep": "gemini-4-neon-xhigh"},
+	}
+	cfg.ProviderModels["agy"] = agy
+	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name      string
+		role      string
+		tier      string
+		effort    string
+		wantModel string
+	}{
+		{"builder deep preserves medium", "builder", "deep", "", "gemini-4-neon-medium"},
+		{"review balanced preserves medium", "review", "balanced", "", "gemini-4-neon-medium"},
+		{"dual deep preserves xhigh", "dual", "deep", "", "gemini-4-neon-xhigh"},
+		{"explicit effort overrides role tier", "builder", "deep", "high", "gemini-4-neon-high"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cands, err := Candidates(Task{}, Options{
+				Role:       tc.role,
+				Provider:   "agy",
+				Tier:       tc.tier,
+				Effort:     tc.effort,
+				NoFallback: true,
+				Config:     &cfg,
+			}, quota.State{}, now)
+			if err != nil {
+				t.Fatalf("Candidates() error = %v", err)
+			}
+			if len(cands) != 1 || cands[0].Model != tc.wantModel {
+				t.Fatalf("Candidates() = %+v, want model %q", cands, tc.wantModel)
+			}
+		})
+	}
+}

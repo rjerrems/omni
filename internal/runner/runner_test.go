@@ -13,11 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rjerrems/omni/internal/decision2"
 	"github.com/rjerrems/omni/internal/ledger"
 	"github.com/rjerrems/omni/internal/proc"
 	"github.com/rjerrems/omni/internal/provider"
 	"github.com/rjerrems/omni/internal/quota"
 	"github.com/rjerrems/omni/internal/router"
+	"github.com/rjerrems/omni/internal/workspace"
 )
 
 type executorFunc func(context.Context, provider.Request) provider.Result
@@ -1516,5 +1518,332 @@ func TestConcurrentRunAndReviewSerializeViaWorkspaceLock(t *testing.T) {
 	}
 	if !<-reviewSawWork {
 		t.Fatal("Review() did not observe completed write from serialized Run()")
+	}
+}
+
+func TestRunnerPersistsRateLimitWindowsAndGatesSubsequentRoute(t *testing.T) {
+	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
+	ctx := context.Background()
+	resetsAt := time.Now().UTC().Add(24 * time.Hour)
+
+	t.Run("persists on success and excludes subsequent unpinned builder", func(t *testing.T) {
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		cfg := provider.DefaultModelConfig()
+		cfg.RoleMinRemainingQuota = map[string]map[string]map[string]float64{
+			"builder": {"claude": {"seven_day": 0.20}},
+		}
+
+		var seen []string
+		claudeExec := executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+			seen = append(seen, "claude")
+			return provider.Result{
+				Response: "ok",
+				RateLimitWindows: map[string]quota.Window{
+					"seven_day": {Utilization: 0.85, ResetsAt: resetsAt},
+				},
+			}
+		})
+		otherExec := func(name string) Executor {
+			return executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+				seen = append(seen, name)
+				return provider.Result{Response: "ok"}
+			})
+		}
+
+		r := &Runner{
+			Config:    &cfg,
+			Store:     store,
+			Providers: map[string]Executor{"claude": claudeExec, "codex": otherExec("codex"), "agy": otherExec("agy")},
+		}
+
+		first := r.Run(ctx, Request{Prompt: "implement feature", Role: "builder", Tier: "balanced", Provider: "claude"})
+		if !first.OK {
+			t.Fatalf("first Run() failed: %+v", first)
+		}
+
+		state, err := store.Snapshot(ctx)
+		if err != nil {
+			t.Fatalf("store.Snapshot() error = %v", err)
+		}
+		if gotUtil, ok := state.WindowUtilization("claude", "seven_day", time.Now().UTC()); !ok || gotUtil != 0.85 {
+			t.Fatalf("WindowUtilization = (%v, %t), want (0.85, true)", gotUtil, ok)
+		}
+
+		seen = nil
+		second := r.Run(ctx, Request{Prompt: "implement next feature", Role: "builder", Tier: "balanced"})
+		if !second.OK {
+			t.Fatalf("second Run() failed: %+v", second)
+		}
+		if second.Provider == "claude" {
+			t.Fatalf("second Run() routed to claude despite reserve gate: %+v (seen=%v)", second, seen)
+		}
+	})
+
+	t.Run("persists on failure", func(t *testing.T) {
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		cfg := provider.DefaultModelConfig()
+		executor := executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+			return provider.Result{
+				ReturnCode: 1,
+				Error:      &provider.Error{Class: quota.TransientExecError, Err: errors.New("boom")},
+				RateLimitWindows: map[string]quota.Window{
+					"seven_day": {Utilization: 0.91, ResetsAt: resetsAt},
+				},
+			}
+		})
+
+		r := &Runner{
+			Config:    &cfg,
+			Store:     store,
+			Providers: map[string]Executor{"claude": executor},
+		}
+		resp := r.Run(ctx, Request{Prompt: "fail", Role: "builder", Provider: "claude", NoFallback: true})
+		if resp.OK {
+			t.Fatalf("Run() = %+v, want failure", resp)
+		}
+
+		state, err := store.Snapshot(ctx)
+		if err != nil {
+			t.Fatalf("store.Snapshot() error = %v", err)
+		}
+		if gotUtil, ok := state.WindowUtilization("claude", "seven_day", time.Now().UTC()); !ok || gotUtil != 0.91 {
+			t.Fatalf("WindowUtilization after failure = (%v, %t), want (0.91, true)", gotUtil, ok)
+		}
+	})
+}
+
+func TestRoleTierSuffixesHonoredAcrossRunReviewDual(t *testing.T) {
+	cfg := provider.DefaultModelConfig()
+	agy := cfg.ProviderModels["agy"]
+	agy.RoleTiers = map[string]map[string]string{
+		"builder": {"deep": "gemini-4-neon-medium", "fast": "gemini-4-hydrogen-medium"},
+		"review":  {"balanced": "gemini-4-neon-medium", "deep": "gemini-4-neon-xhigh", "fast": "gemini-4-neon-medium"},
+		"dual":    {"deep": "gemini-4-neon-xhigh", "fast": "gemini-4-neon-medium"},
+	}
+	cfg.ProviderModels["agy"] = agy
+
+	newRunner := func(t *testing.T, captured *[]provider.Request) *Runner {
+		t.Helper()
+		return &Runner{
+			Config: &cfg,
+			Store:  &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")},
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					*captured = append(*captured, req)
+					if req.Schema != nil {
+						return provider.Result{Response: approval}
+					}
+					return provider.Result{Response: "ok"}
+				}),
+				"claude": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					return provider.Result{Response: "ok"}
+				}),
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					return provider.Result{Response: "ok"}
+				}),
+			},
+		}
+	}
+
+	t.Run("Run honors role_tiers at deep and fast", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			tier       string
+			model      string
+			effort     string
+			wantModel  string
+			wantEffort string
+		}{
+			{"builder deep medium", "deep", "", "", "gemini-4-neon-medium", "medium"},
+			{"builder fast medium", "fast", "", "", "gemini-4-hydrogen-medium", "medium"},
+			{"explicit effort overrides", "deep", "", "high", "gemini-4-neon-high", "high"},
+			{"explicit model falls back to tier default", "deep", "neon", "", "gemini-4-neon-high", "high"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := workflowRepo(t)
+				var captured []provider.Request
+				r := newRunner(t, &captured)
+				resp := r.Run(context.Background(), Request{
+					Prompt:     "review code",
+					Role:       "builder",
+					Provider:   "agy",
+					Model:      tc.model,
+					Tier:       tc.tier,
+					Effort:     tc.effort,
+					Sandbox:    "read-only",
+					NoFallback: true,
+					Dir:        dir,
+				})
+				if !resp.OK {
+					t.Fatalf("Run() failed: %+v", resp)
+				}
+				if resp.Model != tc.wantModel || resp.Effort != tc.wantEffort {
+					t.Fatalf("Run() model=%q effort=%q, want model=%q effort=%q", resp.Model, resp.Effort, tc.wantModel, tc.wantEffort)
+				}
+			})
+		}
+	})
+
+	t.Run("Review honors role_tiers at deep and fast", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			tier       string
+			wantModel  string
+			wantEffort string
+		}{
+			{"review deep xhigh", "deep", "gemini-4-neon-xhigh", "xhigh"},
+			{"review fast medium", "fast", "gemini-4-neon-medium", "medium"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := workflowRepo(t)
+				var captured []provider.Request
+				r := newRunner(t, &captured)
+				resp := r.Review(context.Background(), ReviewRequest{
+					Request: Request{
+						Prompt:   "review diff",
+						Provider: "agy",
+						Tier:     tc.tier,
+						Dir:      dir,
+					},
+				})
+				if !resp.OK {
+					t.Fatalf("Review() failed: %+v", resp)
+				}
+				if len(captured) == 0 || captured[0].Model != tc.wantModel {
+					t.Fatalf("Review() captured=%+v, want model %q", captured, tc.wantModel)
+				}
+				if resp.Model != tc.wantModel || resp.Effort != tc.wantEffort {
+					t.Fatalf("Review() model=%q effort=%q, want model=%q effort=%q", resp.Model, resp.Effort, tc.wantModel, tc.wantEffort)
+				}
+			})
+		}
+	})
+
+	t.Run("Dual honors role_tiers at deep and fast", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			tier       string
+			wantModel  string
+			wantEffort string
+		}{
+			{"dual deep xhigh", "deep", "gemini-4-neon-xhigh", "xhigh"},
+			{"dual fast medium", "fast", "gemini-4-neon-medium", "medium"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := workflowRepo(t)
+				var captured []provider.Request
+				r := newRunner(t, &captured)
+				resp := r.Dual(context.Background(), DualRequest{
+					Request: Request{
+						Prompt:  "compare approaches",
+						Tier:    tc.tier,
+						Exclude: []string{"claude"},
+						Dir:     dir,
+					},
+				})
+				if !resp.OK {
+					t.Fatalf("Dual() failed: %+v", resp)
+				}
+				if len(captured) == 0 {
+					t.Fatal("expected agy branch to execute")
+				}
+				if captured[0].Model != tc.wantModel {
+					t.Fatalf("Dual() agy model=%q, want %q", captured[0].Model, tc.wantModel)
+				}
+				var agyBranch *Response
+				for i := range resp.Results {
+					if resp.Results[i].Provider == "agy" {
+						agyBranch = &resp.Results[i]
+						break
+					}
+				}
+				if agyBranch == nil || agyBranch.Effort != tc.wantEffort {
+					t.Fatalf("Dual() agy branch=%+v, want effort %q", agyBranch, tc.wantEffort)
+				}
+			})
+		}
+	})
+}
+
+func TestAfterAttemptStatsFreshRestoreContextAfterDegradedCheck(t *testing.T) {
+	dir := workflowRepo(t)
+	w, err := workspace.Open(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := w.Capture(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := semanticTestConfig()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Runner{
+		Config:         &cfg,
+		cleanupTimeout: 200 * time.Millisecond,
+		DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
+			time.Sleep(250 * time.Millisecond)
+			cancel()
+			return semanticResult(map[string]decision2.Answer{"substantive_attempt": semanticNoul(0.05)}), nil
+		}),
+	}
+	res := provider.Result{Response: "ok"}
+	var out Response
+	reason, _, rolledBack, afterErr := r.afterAttemptStats(ctx, Request{Prompt: "fix", rejectDegraded: true}, w, before, &res, &out)
+	if afterErr != nil || reason == StopReasonRollbackFailed || rolledBack {
+		t.Fatalf("afterAttemptStats() = (reason=%q, rolledBack=%v, err=%v), want rolledBack=false for unchanged workspace", reason, rolledBack, afterErr)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("expected ctx to be canceled during checkDegradedOutput")
+	}
+
+	// When the workspace actually changed, a fresh cleanup window still restores it after ctx cancellation.
+	workflowWrite(t, dir, "main.go", "modified")
+	res2 := provider.Result{Response: "ok"}
+	var out2 Response
+	reason2, _, rolledBack2, afterErr2 := r.afterAttemptStats(ctx, Request{Prompt: "fix"}, w, before, &res2, &out2)
+	if afterErr2 != nil || reason2 == StopReasonRollbackFailed || !rolledBack2 {
+		t.Fatalf("afterAttemptStats() changed = (reason=%q, rolledBack=%v, err=%v), want rolledBack=true", reason2, rolledBack2, afterErr2)
+	}
+}
+
+func TestRunCrossFamilyRawModelHonorsAGYSuffix(t *testing.T) {
+	cfg := provider.DefaultModelConfig()
+	agyPM := cfg.ProviderModels["agy"]
+	if agyPM.RoleTiers == nil {
+		agyPM.RoleTiers = map[string]map[string]string{}
+	}
+	if agyPM.RoleTiers["builder"] == nil {
+		agyPM.RoleTiers["builder"] = map[string]string{}
+	}
+	agyPM.RoleTiers["builder"]["balanced"] = "gemini-4-neon-xhigh"
+	cfg.ProviderModels["agy"] = agyPM
+	dir := workflowRepo(t)
+	var captured provider.Request
+	r := &Runner{
+		Config: &cfg,
+		Providers: map[string]Executor{
+			"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+				return provider.Result{ReturnCode: 1, Error: &provider.Error{Class: quota.RateLimited, Err: errors.New("rate limited")}}
+			}),
+			"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+				captured = req
+				return provider.Result{Response: "done"}
+			}),
+		},
+	}
+	got := r.Run(context.Background(), Request{
+		Prompt:  "implement",
+		Role:    "builder",
+		Tier:    "balanced",
+		Model:   "sol",
+		Exclude: []string{"claude"},
+		Dir:     dir,
+	})
+	if !got.OK || got.Provider != "agy" || got.Effort != "xhigh" {
+		t.Fatalf("Run() = %+v, want agy failover with effort xhigh", got)
+	}
+	if captured.Model != "gemini-4-neon-xhigh" {
+		t.Fatalf("captured.Model = %q, want gemini-4-neon-xhigh", captured.Model)
 	}
 }

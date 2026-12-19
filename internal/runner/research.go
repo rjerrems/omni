@@ -10,7 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rjerrems/omni/internal/decision2"
 	"github.com/rjerrems/omni/internal/proc"
+	"github.com/rjerrems/omni/internal/provider"
+	"github.com/rjerrems/omni/internal/telemetry"
 )
 
 const (
@@ -43,14 +46,16 @@ type ResearchResponse struct {
 }
 
 // researchStageRequest derives one stage request from the isolated base.
-func researchStageRequest(base Request, phase, role, tier, effort string) Request {
+// When explicit is false, effort is left unpinned so routing and execution
+// honor provider role_tiers suffixes before falling back to tier defaults.
+func researchStageRequest(base Request, phase, role, tier, effort string, explicit bool) Request {
 	req := base
 	req.phaseName, req.Role, req.Tier, req.Effort = phase, role, tier, effort
-	req.explicitEffort, req.normalizedEffort = true, true
+	req.explicitEffort, req.normalizedEffort = explicit, true
 	return req
 }
 
-// researchDiscoverEffort returns the Stage 1 discovery effort for a tier.
+// researchDiscoverEffort returns the fallback Stage 1 discovery effort for a tier.
 func researchDiscoverEffort(tier string) string {
 	switch tier {
 	case "fast":
@@ -62,10 +67,21 @@ func researchDiscoverEffort(tier string) string {
 	}
 }
 
+// researchAGYEffort returns an unpinned effort when AGY has a role_tiers suffix
+// for (role, tier), or the stage fallback effort otherwise.
+func researchAGYEffort(cfg *provider.ModelConfig, role, tier, fallback string, exclude []string) (string, bool) {
+	if !slices.Contains(exclude, "agy") {
+		if rtm, ok := cfg.RoleTierModel(role, tier, "agy"); ok && provider.ModelEffortSuffix(rtm) != "" {
+			return "", false
+		}
+	}
+	return fallback, true
+}
+
 // researchAuditStep is one planned Stage 2 attempt.
 type researchAuditStep struct {
 	provider, tier, effort string
-	noFallback             bool
+	noFallback, explicit   bool
 }
 
 // researchAuditSteps plans the non-AGY Stage 2 attempts for the eligible
@@ -292,8 +308,8 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 	}
 
 	// Preflight: at least one eligible research family.
-	discoverFamilies := func(tier, effort string, exclude []string) ([]string, error) {
-		probe := researchStageRequest(req, "", "research", tier, effort)
+	discoverFamilies := func(tier, effort string, explicit bool, exclude []string) ([]string, error) {
+		probe := researchStageRequest(req, "", "research", tier, effort, explicit)
 		probe.NoFallback, probe.WebSearch, probe.ClassifyText, probe.Exclude = false, "live", "research", exclude
 		probeRoute, probeErr := r.Route(ctx, probe)
 		var found []string
@@ -307,27 +323,31 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 	// Codex live-web discovery at deep (astra) can blow up in agentic search
 	// loops, so on deep it only ever runs as a separate balanced/high (sol)
 	// step; other families run at the requested tier.
-	discoverSteps := []researchAuditStep{{tier: req.Tier, effort: researchDiscoverEffort(req.Tier)}}
+	discoverSteps := []researchAuditStep{{tier: req.Tier}}
 	var families []string
 	var routeErr error
 	if req.Tier == "deep" {
 		noCodex := append(append([]string{}, req.Exclude...), "codex")
-		families, routeErr = discoverFamilies("deep", "high", noCodex)
+		discoverEffort, discoverExplicit := researchAGYEffort(cfg, "research", "deep", researchDiscoverEffort("deep"), noCodex)
+		families, routeErr = discoverFamilies("deep", discoverEffort, discoverExplicit, noCodex)
 		discoverSteps = discoverSteps[:0]
 		if len(families) > 0 {
-			discoverSteps = append(discoverSteps, researchAuditStep{tier: "deep", effort: "high"})
+			discoverSteps = append(discoverSteps, researchAuditStep{tier: "deep", effort: researchDiscoverEffort("deep"), explicit: discoverExplicit})
 		}
 		if !slices.Contains(req.Exclude, "codex") {
-			codexFamilies, codexErr := discoverFamilies("balanced", "high", req.Exclude)
+			codexFamilies, codexErr := discoverFamilies("balanced", "high", true, req.Exclude)
 			if slices.Contains(codexFamilies, "codex") {
 				families = append(families, "codex")
-				discoverSteps = append(discoverSteps, researchAuditStep{provider: "codex", tier: "balanced", effort: "high", noFallback: true})
+				discoverSteps = append(discoverSteps, researchAuditStep{provider: "codex", tier: "balanced", effort: "high", noFallback: true, explicit: true})
 			} else if routeErr == nil {
 				routeErr = codexErr
 			}
 		}
 	} else {
-		families, routeErr = discoverFamilies(req.Tier, discoverSteps[0].effort, req.Exclude)
+		discoverEffort, discoverExplicit := researchAGYEffort(cfg, "research", req.Tier, researchDiscoverEffort(req.Tier), req.Exclude)
+		discoverSteps[0].effort = researchDiscoverEffort(req.Tier)
+		discoverSteps[0].explicit = discoverExplicit
+		families, routeErr = discoverFamilies(req.Tier, discoverEffort, discoverExplicit, req.Exclude)
 	}
 	if cancelled() {
 		return out
@@ -361,8 +381,9 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 			absorb(discoverResp)
 			break
 		}
-		dreq := researchStageRequest(budgeted(req), researchPhaseDiscover, "research", step.tier, step.effort)
+		dreq := researchStageRequest(budgeted(req), researchPhaseDiscover, "research", step.tier, step.effort, step.explicit)
 		dreq.Prompt, dreq.Dir, dreq.Provider, dreq.NoFallback = discoverPrompt, dir, step.provider, step.noFallback
+		dreq.internalProviderPreference = step.provider != ""
 		dreq.WebSearch, dreq.ClassifyText, dreq.rejectDegraded = "live", "research", true
 		if req.Tier == "deep" && step.provider == "" {
 			dreq.Exclude = append(append([]string{}, req.Exclude...), "codex")
@@ -411,7 +432,7 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 	out.Sandbox = "read-only"
 
 	// Stage 2: strictly orthogonal delta-only audit (balanced/deep unless NoAudit).
-	auditMD := ""
+	auditMD, auditMateriality := "", ""
 	if !skipAudit {
 		if exhausted() {
 			return out
@@ -425,7 +446,7 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 			authorExclude := append(append([]string{}, req.AuthorExclude...), stage1Family)
 			nonAgyExclude := append(append([]string{}, req.Exclude...), "agy")
 			auditFamilies := func(tier, effort string, exclude []string) []string {
-				probe := researchStageRequest(req, researchPhaseAudit, "critic", tier, effort)
+				probe := researchStageRequest(req, researchPhaseAudit, "critic", tier, effort, effort != "")
 				probe.WebSearch, probe.NoFallback, probe.ClassifyText = "live", false, "research"
 				probe.AuthorExclude, probe.Exclude = authorExclude, exclude
 				var found []string
@@ -451,10 +472,12 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 				eligible = auditFamilies("balanced", "medium", nonAgyExclude)
 			}
 			steps := researchAuditSteps(req.Tier, eligible)
-			agyStep := researchAuditStep{provider: "agy", tier: "deep", effort: "medium", noFallback: true}
+			agyFallback := "medium"
 			if req.Tier == "deep" {
-				agyStep.effort = "high"
+				agyFallback = "high"
 			}
+			agyEffort, _ := researchAGYEffort(cfg, "critic", "deep", agyFallback, nil)
+			agyStep := researchAuditStep{provider: "agy", tier: "deep", effort: agyEffort, noFallback: true}
 			if stage1Family != "agy" && !slices.Contains(req.Exclude, "agy") {
 				steps = append(steps, agyStep)
 			}
@@ -483,8 +506,9 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 						auditResp = failure(req, int(ExitProviderError), dirErr)
 						break
 					}
-					areq := researchStageRequest(budgeted(req), researchPhaseAudit, "critic", step.tier, step.effort)
+					areq := researchStageRequest(budgeted(req), researchPhaseAudit, "critic", step.tier, step.effort, step.effort != "")
 					areq.Prompt, areq.Dir, areq.Provider, areq.NoFallback = auditPrompt, dir, step.provider, step.noFallback
+					areq.internalProviderPreference = step.provider != ""
 					areq.WebSearch, areq.ClassifyText, areq.rejectDegraded = "live", "research", true
 					areq.AuthorExclude = authorExclude
 					if step.provider == "agy" {
@@ -523,6 +547,12 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 				out.Auditor, out.AuditorModel = auditResp.Provider, auditResp.Model
 				out.Families = appendUnique(out.Families, auditResp.Provider)
 				out.AuditErrata = auditMD
+				usage := Response{TokensUsed: tokens, CostUSD: cost}
+				auditMateriality = r.classifyAuditMateriality(ctx, cfg, req, auditMD, &usage)
+				tokens, cost = usage.TokensUsed, usage.CostUSD
+				if overBudget() {
+					return out
+				}
 			} else {
 				out.Degraded = true
 				msg := auditResp.Error
@@ -537,13 +567,30 @@ func (r *Runner) Research(ctx context.Context, request ResearchRequest) (out Res
 		}
 	}
 
-	// Deterministic Go assembly: no further model calls.
+	// Assemble the report without further model calls.
 	if cancelled() {
 		return out
 	}
-	finalMD, sources := assembleResearchMarkdown(primaryMD, stage1Family, auditMD, out.Auditor, out.AuditorModel)
+	finalMD, sources := assembleResearchMarkdown(primaryMD, stage1Family, auditMD, out.Auditor, out.AuditorModel, auditMateriality)
 	out.Response.Response = finalMD
 	out.Sources = sources
 	out.OK, out.ReturnCode, out.StopReason, out.Error = true, int(ExitOK), StopReasonOK, ""
 	return out
+}
+
+func (r *Runner) classifyAuditMateriality(ctx context.Context, cfg *provider.ModelConfig, req Request, audit string, out *Response) string {
+	event := telemetry.DecisionEvaluatedPayload{Hook: "classify_audit_materiality"}
+	defer func() { r.emitDecisionEvaluated(req, event) }()
+	answers := r.vertexAnswers(ctx, cfg, req, out, &event, map[string]decision2.Question{
+		"materiality": decision2.ChoiceQuestion("Classify the most consequential correction or omission confirmed in this audit.", map[string]string{
+			"clean_pass": "No substantive findings", "minor_qualification": "A qualification that leaves the result and recommendation intact",
+			"material_correction": "An important claim or omission must be corrected", "verdict_reversal": "The primary recommendation or verdict should change",
+		}),
+	}, decisionEvidence{"audit", truncateUTF8Bytes(audit, decisionDiffLimit)})
+	answer := answers["materiality"]
+	if answer.Confidence < 0.70 || (answer.Choice == "clean_pass" && answer.Confidence < 0.80) {
+		return ""
+	}
+	event.Action = "materiality_flagged"
+	return answer.Choice
 }

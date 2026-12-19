@@ -1,9 +1,12 @@
 package quota
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -35,6 +38,9 @@ func TestV010QuotaCompatibility(t *testing.T) {
 	if len(state.Prefixes) != 3 {
 		t.Fatalf("len(Prefixes) = %d, want 3", len(state.Prefixes))
 	}
+	if state.Windows != nil {
+		t.Fatalf("Windows = %+v, want nil for v0.1.0 ledger", state.Windows)
+	}
 	for _, wantPrefix := range []string{"claude:abc123def456", "codex:7890fedcba98", "legacy-unprefixed-key"} {
 		if _, ok := state.Prefixes[wantPrefix]; !ok {
 			t.Errorf("missing prefix key %q in loaded state", wantPrefix)
@@ -63,6 +69,13 @@ func TestV010QuotaCompatibility(t *testing.T) {
 	}
 
 	withActive := state.WithActive(atActive)
+	data, err := json.Marshal(withActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(`"windows"`)) {
+		t.Errorf("v0.1.0 ledger output contains windows: %s", data)
+	}
 	for key, wantActive := range map[string]bool{
 		"claude/*":                     true,
 		"codex/gpt-6.2-sol":            false,
@@ -95,5 +108,20 @@ func TestV010QuotaCompatibility(t *testing.T) {
 	}
 	if _, ok := updated.Prefixes["legacy-unprefixed-key"]; !ok {
 		t.Errorf("expected legacy-unprefixed-key affinity to be preserved across Record")
+	}
+	if err := store.RecordWindows(ctx, "claude", map[string]Window{
+		"five_hour": {Utilization: 0.5, ResetsAt: atActive.Add(time.Hour)},
+	}, atActive); err != nil {
+		t.Fatalf("RecordWindows on v0.1.0 store: %v", err)
+	}
+	withWindows, err := store.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := withWindows.WindowUtilization("claude", "five_hour", atActive); !ok || got != 0.5 {
+		t.Errorf("WindowUtilization = (%v, %t), want (0.5, true)", got, ok)
+	}
+	if !reflect.DeepEqual(withWindows.Entries, updated.Entries) || !reflect.DeepEqual(withWindows.Prefixes, updated.Prefixes) {
+		t.Errorf("RecordWindows changed existing cooldowns or affinities: %+v", withWindows)
 	}
 }

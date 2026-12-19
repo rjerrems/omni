@@ -84,17 +84,24 @@ func (s *refinement) validateAndNormalize(ctx context.Context) (Request, bool) {
 		req.WorkflowID = newWorkflowID()
 	}
 	req.Subcommand = "refine"
+	baseTask := router.ClassifyText(req.Prompt)
+	task := s.runner.classifySemantic(ctx, s.runner.modelConfig(), req, baseTask, &s.out.Response)
+	if task != baseTask {
+		req.classifiedTask = &task
+	}
+	if (ct == "" || ct == "auto") && s.req.CriticModel == "" && task.RiskTier == "high" && task.Complexity != "simple" {
+		s.criticTier = "deep"
+	}
 	bt := strings.ToLower(strings.TrimSpace(req.Tier))
 	if bt == "" || bt == "auto" {
-		if router.ClassifyText(req.Prompt).Complexity == "simple" {
+		if task.Complexity == "simple" {
 			req.Tier = "fast"
 		} else {
 			req.Tier = "balanced"
 		}
 	}
 	s.req.Request = req
-	s.objective = req.Prompt
-	s.req.ClassifyText = req.Prompt
+	s.objective, s.req.ClassifyText = req.Prompt, req.Prompt
 	return req, true
 }
 
@@ -159,7 +166,13 @@ func (s *refinement) reserveCriticAndPreflight(ctx context.Context, req Request)
 	preflight := req
 	preflight.Role = "builder"
 	preflight.Effort = s.builderEffort("build", 0)
-	preflight.explicitEffort = true
+	preflight.normalizedEffort = true
+	if s.hasExplicitBuilderEffort() {
+		preflight.explicitEffort = true
+	} else {
+		preflight.explicitEffort = false
+		preflight.autoBuilderEffort = true
+	}
 	preflight.NoFallback = false
 	preflight.routePurpose = "preflight"
 	preflight.Exclude = append(append([]string(nil), preflight.Exclude...), cfg.ExcludedForRole("builder")...)
@@ -293,8 +306,6 @@ func (s *refinement) reserveCriticAndPreflight(ctx context.Context, req Request)
 	}
 	execCheck := preflight
 	execCheck.NoFallback = req.NoFallback
-	execCheck.Effort = s.builderEffort("build", 0)
-	execCheck.explicitEffort = true
 	execRoute, execErr := s.runner.Route(ctx, execCheck)
 	if execErr != nil {
 		s.fail(ctx, RouteErrorCode(execErr), "", execErr)

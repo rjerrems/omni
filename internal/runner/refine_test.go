@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rjerrems/omni/internal/decision2"
 	"github.com/rjerrems/omni/internal/provider"
 	"github.com/rjerrems/omni/internal/quota"
 	"github.com/rjerrems/omni/internal/telemetry"
@@ -1305,6 +1306,82 @@ func TestRefineKeepsBuilderIdentityAndAttributesAttempts(t *testing.T) {
 	}
 }
 
+func TestRefineSelfRepairDegradedOutputFailsVerify(t *testing.T) {
+	runCase := func(t *testing.T, withVertex bool) {
+		t.Helper()
+		dir := workflowRepo(t)
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		builders := 0
+		degradedCalls := 0
+		r := &Runner{Store: store, Providers: map[string]Executor{}}
+		if withVertex {
+			cfg := semanticTestConfig()
+			r.Config = &cfg
+			r.DecisionClient = decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
+				if _, ok := req.Questions["kind"]; ok {
+					return semanticResult(semanticTaskAnswers()), nil
+				}
+				if _, ok := req.Questions["substantive_attempt"]; ok {
+					degradedCalls++
+					return semanticResult(map[string]decision2.Answer{"substantive_attempt": semanticNoul(0.05)}), nil
+				}
+				return decision2.Response{}, errors.New("unexpected decision request")
+			})
+		}
+		r.Providers["claude"] = executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+			builders++
+			if builders == 1 {
+				workflowWrite(t, dir, "state", "bad")
+				workflowWrite(t, dir, "main.go", "changed")
+				return provider.Result{Response: "built", TokensUsed: 3}
+			}
+			if withVertex {
+				// Short non-greeting response passes deterministic screening so only
+				// skipping check_degraded_output prevents a Vertex evaluator call.
+				return provider.Result{Response: "ok", TokensUsed: 3}
+			}
+			// The non-editing self_repair turn returns a deterministic canned greeting.
+			return provider.Result{Response: "Hello! How can I help you today?", TokensUsed: 3}
+		})
+		r.Providers["codex"] = executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+			t.Error("critic must not run after failed verification")
+			return provider.Result{Response: "{}"}
+		})
+		got := r.Refine(context.Background(), RefineRequest{
+			Request:   Request{Prompt: "implement", Dir: dir, Provider: "claude", Sandbox: "workspace-write"},
+			Verify:    []string{`test "$(cat state)" = good`},
+			MaxRounds: 1,
+		})
+		if got.ReturnCode != int(ExitVerifyFailed) || got.StopReason != StopReasonVerifyFailed || builders != 2 {
+			t.Fatalf("got code %d reason %q builders %d, want 3 verify_failed 2; response %+v", got.ReturnCode, got.StopReason, builders, got)
+		}
+		if degradedCalls != 0 {
+			t.Errorf("check_degraded_output evaluator calls during self_repair = %d, want 0", degradedCalls)
+		}
+		for _, a := range got.Attempts {
+			if a.ErrorClass == quota.AdapterError {
+				t.Errorf("unexpected adapter error attempt: %+v", a)
+			}
+		}
+		state, err := store.Snapshot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key, entry := range state.Entries {
+			if entry.Class == quota.AdapterError {
+				t.Errorf("adapter cooldown recorded for %s: %+v", key, entry)
+			}
+		}
+	}
+
+	t.Run("deterministic greeting", func(t *testing.T) {
+		runCase(t, false)
+	})
+	t.Run("vertex enabled skips check_degraded_output", func(t *testing.T) {
+		runCase(t, true)
+	})
+}
+
 func TestRefineWorkflows(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                                  string
@@ -2504,4 +2581,817 @@ func TestRefineUncoveredTestFileDisclosure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRefineDeepRoleTierSuffixAndEscalation(t *testing.T) {
+	cfg := provider.DefaultModelConfig()
+	agy := cfg.ProviderModels["agy"]
+	agy.RoleTiers = map[string]map[string]string{
+		"builder": {"deep": "gemini-4-neon-medium"},
+	}
+	cfg.ProviderModels["agy"] = agy
+
+	t.Run("R0 build and R1 remediate use medium, R2 remediate escalates to high", func(t *testing.T) {
+		dir := workflowRepo(t)
+		var buildModels []string
+		var buildEfforts []string
+		var criticCalls int
+
+		r := &Runner{
+			Config: &cfg,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					buildModels = append(buildModels, req.Model)
+					buildEfforts = append(buildEfforts, req.Effort)
+					workflowWrite(t, dir, "main.go", fmt.Sprintf("package main\n// pass %d\n", len(buildModels)))
+					return provider.Result{Response: "updated"}
+				}),
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					criticCalls++
+					if criticCalls <= 2 {
+						return provider.Result{Response: fmt.Sprintf(`{"verdict":"revise","summary":"needs fix","findings":[{"id":"f%d","severity":"high","category":"correctness","file":"main.go","line":1,"title":"fix round %d","trigger":"// pass","remediation":"update comment"}],"inspected_scope":["main.go"],"unverified_areas":[]}`, criticCalls, criticCalls)}
+					}
+					return provider.Result{Response: approval}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt:   "implement feature",
+				Provider: "agy",
+				Tier:     "deep",
+				Exclude:  []string{"claude"},
+				Dir:      dir,
+			},
+			MaxRounds: 3,
+		})
+		if !got.OK || got.StopReason != StopReasonConverged {
+			t.Fatalf("Refine() = %+v; want converged", got)
+		}
+		wantModels := []string{"gemini-4-neon-medium", "gemini-4-neon-medium", "gemini-4-neon-high"}
+		wantEfforts := []string{"medium", "medium", "high"}
+		if !slices.Equal(buildModels, wantModels) {
+			t.Fatalf("buildModels = %v, want %v", buildModels, wantModels)
+		}
+		if !slices.Equal(buildEfforts, wantEfforts) {
+			t.Fatalf("buildEfforts = %v, want %v", buildEfforts, wantEfforts)
+		}
+	})
+
+	t.Run("explicit --builder-effort high pins R0 to high", func(t *testing.T) {
+		dir := workflowRepo(t)
+		var buildModels []string
+		var buildEfforts []string
+
+		r := &Runner{
+			Config: &cfg,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					buildModels = append(buildModels, req.Model)
+					buildEfforts = append(buildEfforts, req.Effort)
+					workflowWrite(t, dir, "main.go", "package main\n")
+					return provider.Result{Response: "updated"}
+				}),
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					return provider.Result{Response: approval}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt:   "implement feature",
+				Provider: "agy",
+				Tier:     "deep",
+				Exclude:  []string{"claude"},
+				Dir:      dir,
+			},
+			BuilderEffort: "high",
+		})
+		if !got.OK || got.StopReason != StopReasonConverged {
+			t.Fatalf("Refine() = %+v; want converged", got)
+		}
+		if !slices.Equal(buildModels, []string{"gemini-4-neon-high"}) {
+			t.Fatalf("buildModels = %v, want [gemini-4-neon-high]", buildModels)
+		}
+		if !slices.Equal(buildEfforts, []string{"high"}) {
+			t.Fatalf("buildEfforts = %v, want [high]", buildEfforts)
+		}
+	})
+
+	t.Run("non-role-tier codex builder keeps high on tier deep", func(t *testing.T) {
+		dir := workflowRepo(t)
+		var buildEfforts []string
+
+		r := &Runner{
+			Config: &cfg,
+			Providers: map[string]Executor{
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					buildEfforts = append(buildEfforts, req.Effort)
+					workflowWrite(t, dir, "main.go", "package main\n")
+					return provider.Result{Response: "updated"}
+				}),
+				"claude": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					return provider.Result{Response: approval}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt:   "implement feature",
+				Provider: "codex",
+				Tier:     "deep",
+				Exclude:  []string{"agy"},
+				Dir:      dir,
+			},
+		})
+		if !got.OK || got.StopReason != StopReasonConverged {
+			t.Fatalf("Refine() = %+v; want converged", got)
+		}
+		if !slices.Equal(buildEfforts, []string{"high"}) {
+			t.Fatalf("buildEfforts = %v, want [high]", buildEfforts)
+		}
+	})
+}
+
+func TestRefineAutoBuilderEffortCooldownAlignment(t *testing.T) {
+	t.Run("cooled effort-resolved high model excludes agy in preflight and R0", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		cfg.Tiers["deep"]["agy"] = "gemini-4-neon-medium"
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		if err := store.Record(context.Background(), "agy", "gemini-4-neon-high", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		dir := workflowRepo(t)
+		agyCalled := false
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					agyCalled = true
+					return provider.Result{Response: "unexpected"}
+				}),
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					if req.Schema != nil {
+						return provider.Result{Response: approval}
+					}
+					workflowWrite(t, dir, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+				"claude": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					if req.Schema != nil {
+						return provider.Result{Response: approval}
+					}
+					workflowWrite(t, dir, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt: "implement feature",
+				Tier:   "deep",
+				Dir:    dir,
+			},
+		})
+		if !got.OK || got.StopReason != StopReasonConverged {
+			t.Fatalf("Refine() = %+v; want converged", got)
+		}
+		if agyCalled || got.Builder == "agy" {
+			t.Fatalf("Refine() routed to cooled agy high model: builder=%q agyCalled=%v", got.Builder, agyCalled)
+		}
+	})
+
+	t.Run("cooled global medium model still routes agy to effort-resolved high model", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		cfg.Tiers["deep"]["agy"] = "gemini-4-neon-medium"
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		if err := store.Record(context.Background(), "agy", "gemini-4-neon-medium", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		dir := workflowRepo(t)
+		var captured provider.Request
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					captured = req
+					workflowWrite(t, dir, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					return provider.Result{Response: approval}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt:   "implement feature",
+				Provider: "agy",
+				Tier:     "deep",
+				Exclude:  []string{"claude"},
+				Dir:      dir,
+			},
+		})
+		if !got.OK || got.StopReason != StopReasonConverged {
+			t.Fatalf("Refine() = %+v; want converged", got)
+		}
+		if got.Builder != "agy" || captured.Model != "gemini-4-neon-high" || captured.Effort != "high" {
+			t.Fatalf("Refine() builder=%q captured=(%q, %q), want agy (gemini-4-neon-high, high)", got.Builder, captured.Model, captured.Effort)
+		}
+	})
+}
+
+func TestRefineStageEffortAndRoleTierSuffix(t *testing.T) {
+	t.Run("balanced R0 retains stage medium for claude-opus-5-5 and fast retains low", func(t *testing.T) {
+		for _, tc := range []struct {
+			tier       string
+			wantEffort string
+		}{
+			{tier: "balanced", wantEffort: "medium"},
+			{tier: "fast", wantEffort: "low"},
+		} {
+			t.Run(tc.tier, func(t *testing.T) {
+				cfg := provider.DefaultModelConfig()
+				for prov, pm := range cfg.ProviderModels {
+					pm.RoleTiers = nil
+					cfg.ProviderModels[prov] = pm
+				}
+				cfg.Tiers[tc.tier]["claude"] = "claude-opus-5-5"
+				dir := workflowRepo(t)
+				var captured provider.Request
+				r := &Runner{
+					Config: &cfg,
+					Providers: map[string]Executor{
+						"claude": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+							captured = req
+							workflowWrite(t, dir, "main.go", "package main\n")
+							return provider.Result{Response: "built"}
+						}),
+						"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+							return provider.Result{Response: approval}
+						}),
+					},
+				}
+				got := r.Refine(context.Background(), RefineRequest{
+					Request: Request{
+						Prompt:   "implement feature",
+						Provider: "claude",
+						Tier:     tc.tier,
+						Exclude:  []string{"agy"},
+						Dir:      dir,
+					},
+				})
+				if !got.OK || got.StopReason != StopReasonConverged {
+					t.Fatalf("Refine() = %+v; want converged", got)
+				}
+				if captured.Model != "claude-opus-5-5" || captured.Effort != tc.wantEffort {
+					t.Fatalf("captured = (%q, %q), want (claude-opus-5-5, %q)", captured.Model, captured.Effort, tc.wantEffort)
+				}
+			})
+		}
+	})
+
+	t.Run("balanced agy without suffix aligns cooldown with stage medium", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		for prov, pm := range cfg.ProviderModels {
+			pm.RoleTiers = nil
+			cfg.ProviderModels[prov] = pm
+		}
+		cfg.Tiers["balanced"]["agy"] = "gemini-4-neon"
+
+		// Without cooldown, preferring agy routes to agy.
+		dirNoCooldown := workflowRepo(t)
+		agyCalled := false
+		rNoCooldown := &Runner{
+			Config: &cfg,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					agyCalled = true
+					workflowWrite(t, dirNoCooldown, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					if req.Schema != nil {
+						return provider.Result{Response: approval}
+					}
+					workflowWrite(t, dirNoCooldown, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+				"claude": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					if req.Schema != nil {
+						return provider.Result{Response: approval}
+					}
+					workflowWrite(t, dirNoCooldown, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+			},
+		}
+		gotNoCooldown := rNoCooldown.Refine(context.Background(), RefineRequest{
+			Request: Request{Prompt: "implement feature", Provider: "agy", Tier: "balanced", Dir: dirNoCooldown},
+		})
+		if !gotNoCooldown.OK || !agyCalled || gotNoCooldown.Builder != "agy" {
+			t.Fatalf("Refine() without cooldown = %+v, agyCalled=%v; want agy builder", gotNoCooldown, agyCalled)
+		}
+
+		// With only gemini-4-neon-medium cooled, preferring agy excludes it.
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		if err := store.Record(context.Background(), "agy", "gemini-4-neon-medium", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		dir := workflowRepo(t)
+		agyCalled = false
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					agyCalled = true
+					return provider.Result{Response: "unexpected"}
+				}),
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					if req.Schema != nil {
+						return provider.Result{Response: approval}
+					}
+					workflowWrite(t, dir, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+				"claude": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					if req.Schema != nil {
+						return provider.Result{Response: approval}
+					}
+					workflowWrite(t, dir, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+			},
+		}
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{Prompt: "implement feature", Provider: "agy", Tier: "balanced", Dir: dir},
+		})
+		if !got.OK || agyCalled || got.Builder == "agy" {
+			t.Fatalf("Refine() = %+v, agyCalled=%v; want agy excluded by balanced medium cooldown", got, agyCalled)
+		}
+	})
+
+	t.Run("builderEffort preserves role_tiers suffix across all tiers and escalation is a minimum", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		agyPM := cfg.ProviderModels["agy"]
+		agyPM.RoleTiers = map[string]map[string]string{
+			"builder": {
+				"fast":     "gemini-4-neon-medium",
+				"balanced": "gemini-4-neon-xhigh",
+				"deep":     "gemini-4-neon-medium",
+			},
+		}
+		cfg.ProviderModels["agy"] = agyPM
+		r := &Runner{Config: &cfg}
+		for _, tc := range []struct {
+			tier        string
+			phase       string
+			round       int
+			remediating bool
+			want        string
+		}{
+			{tier: "fast", phase: "build", round: 0, want: "medium"},
+			{tier: "fast", phase: "remediate", round: 1, remediating: true, want: "medium"},
+			{tier: "fast", phase: "remediate", round: 2, remediating: true, want: "high"},
+			{tier: "balanced", phase: "build", round: 0, want: "xhigh"},
+			{tier: "balanced", phase: "remediate", round: 1, remediating: true, want: "xhigh"},
+			{tier: "balanced", phase: "remediate", round: 2, remediating: true, want: "xhigh"},
+			{tier: "balanced", phase: "self_repair", round: 1, remediating: true, want: "xhigh"},
+			{tier: "deep", phase: "remediate", round: 1, remediating: true, want: "medium"},
+			{tier: "deep", phase: "remediate", round: 2, remediating: true, want: "high"},
+			{tier: "deep", phase: "self_repair", round: 1, remediating: true, want: "high"},
+		} {
+			s := &refinement{
+				runner:      r,
+				req:         RefineRequest{Request: Request{Tier: tc.tier}},
+				remediating: tc.remediating,
+				out:         RefineResponse{Builder: "agy"},
+			}
+			if got := s.builderEffort(tc.phase, tc.round); got != tc.want {
+				t.Errorf("tier=%q phase=%q round=%d remediating=%v: got %q, want %q", tc.tier, tc.phase, tc.round, tc.remediating, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("model pin -m sol does not set explicit builder effort and honors agy role_tiers on failover", func(t *testing.T) {
+		s := &refinement{req: RefineRequest{Request: Request{Model: "sol"}}}
+		if s.hasExplicitBuilderEffort() {
+			t.Fatal("hasExplicitBuilderEffort() = true for -m sol, want false")
+		}
+
+		cfg := provider.DefaultModelConfig()
+		agyPM := cfg.ProviderModels["agy"]
+		if agyPM.RoleTiers == nil {
+			agyPM.RoleTiers = map[string]map[string]string{}
+		}
+		if agyPM.RoleTiers["builder"] == nil {
+			agyPM.RoleTiers["builder"] = map[string]string{}
+		}
+		agyPM.RoleTiers["builder"]["balanced"] = "gemini-4-neon-xhigh"
+		cfg.ProviderModels["agy"] = agyPM
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		if err := store.Record(context.Background(), "codex", "gpt-6.3-astra", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		dir := workflowRepo(t)
+		var captured provider.Request
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					captured = req
+					workflowWrite(t, dir, "main.go", "package main\n")
+					return provider.Result{Response: "built"}
+				}),
+				"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					return provider.Result{Response: approval}
+				}),
+			},
+		}
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt: "implement feature",
+				Model:  "sol",
+				Tier:   "balanced",
+				Dir:    dir,
+			},
+		})
+		if !got.OK || got.Builder != "agy" {
+			t.Fatalf("Refine() = %+v; want agy failover", got)
+		}
+		if captured.Model != "gemini-4-neon-xhigh" || captured.Effort != "xhigh" {
+			t.Fatalf("captured = (%q, %q), want (gemini-4-neon-xhigh, xhigh)", captured.Model, captured.Effort)
+		}
+	})
+
+	t.Run("foreign model suffix -m sol-low does not suppress agy R2 remediation escalation", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		codexPM := cfg.ProviderModels["codex"]
+		if codexPM.Aliases == nil {
+			codexPM.Aliases = map[string]string{}
+		}
+		codexPM.Aliases["sol-low"] = "gpt-6.2-sol"
+		cfg.ProviderModels["codex"] = codexPM
+		agyPM := cfg.ProviderModels["agy"]
+		if agyPM.RoleTiers == nil {
+			agyPM.RoleTiers = map[string]map[string]string{}
+		}
+		if agyPM.RoleTiers["builder"] == nil {
+			agyPM.RoleTiers["builder"] = map[string]string{}
+		}
+		agyPM.RoleTiers["builder"]["balanced"] = "gemini-4-neon-medium"
+		cfg.ProviderModels["agy"] = agyPM
+
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		if err := store.Record(context.Background(), "codex", "gpt-6.2-sol", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		dir := workflowRepo(t)
+		var agyRequests []provider.Request
+		critics := 0
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					agyRequests = append(agyRequests, req)
+					workflowWrite(t, dir, "main.go", fmt.Sprintf("package main // %d\n", len(agyRequests)))
+					return provider.Result{Response: "built"}
+				}),
+				"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					critics++
+					if critics < 3 {
+						return provider.Result{Response: revision}
+					}
+					return provider.Result{Response: approval}
+				}),
+			},
+		}
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt: "implement feature",
+				Model:  "sol-low",
+				Tier:   "balanced",
+				Dir:    dir,
+			},
+			MaxRounds: 3,
+		})
+		if !got.OK || got.Builder != "agy" {
+			t.Fatalf("Refine() = %+v; want agy failover", got)
+		}
+		if len(agyRequests) != 3 {
+			t.Fatalf("agy builder calls = %d, want 3 (R0, R1, R2)", len(agyRequests))
+		}
+		if agyRequests[0].Model != "gemini-4-neon-medium" || agyRequests[0].Effort != "medium" {
+			t.Fatalf("R0 agy = (%q, %q), want (gemini-4-neon-medium, medium)", agyRequests[0].Model, agyRequests[0].Effort)
+		}
+		if agyRequests[2].Model != "gemini-4-neon-high" || agyRequests[2].Effort != "high" {
+			t.Fatalf("R2 agy = (%q, %q), want (gemini-4-neon-high, high)", agyRequests[2].Model, agyRequests[2].Effort)
+		}
+	})
+}
+
+func TestRefineCriticReserveAndExplicitPinBehavior(t *testing.T) {
+	now := time.Now()
+	newCfg := func() provider.ModelConfig {
+		cfg := provider.DefaultModelConfig()
+		cfg.Providers = []string{"codex", "claude", "agy"}
+		cfg.RoleMinRemainingQuota = map[string]map[string]map[string]float64{
+			"critic": {
+				"claude": {"seven_day": 0.20},
+				"codex":  {"seven_day": 0.20},
+			},
+		}
+		return cfg
+	}
+
+	t.Run("unpinned critic whose reserved primary fails does not fall back to reserve-blocked claude", func(t *testing.T) {
+		cfg := newCfg()
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		if err := store.RecordWindows(context.Background(), "claude", map[string]quota.Window{
+			"seven_day": {Utilization: 0.90, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now},
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+
+		dir := workflowRepo(t)
+		claudeCriticCalls := 0
+		codexCriticCalls := 0
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					workflowWrite(t, dir, "main.go", "package main\nfunc ok() {}\n")
+					return provider.Result{Response: "built"}
+				}),
+				"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					codexCriticCalls++
+					return provider.Result{ReturnCode: 1, Error: &provider.Error{Class: quota.TransientExecError, Err: errors.New("codex critic failed")}}
+				}),
+				"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					claudeCriticCalls++
+					return provider.Result{Response: `{"verdict":"pass","summary":"ok","findings":[]}`}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt:   "implement feature",
+				Provider: "agy",
+				Dir:      dir,
+			},
+			MaxRounds: 1,
+		})
+		if got.OK {
+			t.Fatalf("Refine() = OK, want failure when reserved codex critic fails and claude is reserve-blocked")
+		}
+		if codexCriticCalls != 1 {
+			t.Fatalf("codexCriticCalls = %d, want 1", codexCriticCalls)
+		}
+		if claudeCriticCalls != 0 {
+			t.Fatalf("claudeCriticCalls = %d, want 0 (claude reserve must block fallback)", claudeCriticCalls)
+		}
+	})
+
+	t.Run("explicit critic pin bypasses reserve for pinned provider while fallback still respects reserve", func(t *testing.T) {
+		cfg := newCfg()
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		if err := store.RecordWindows(context.Background(), "claude", map[string]quota.Window{
+			"seven_day": {Utilization: 0.90, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now},
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RecordWindows(context.Background(), "codex", map[string]quota.Window{
+			"seven_day": {Utilization: 0.90, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now},
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+
+		dir := workflowRepo(t)
+		claudeCriticCalls := 0
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"agy": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					workflowWrite(t, dir, "main.go", "package main\nfunc ok() {}\n")
+					return provider.Result{Response: "built"}
+				}),
+				"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					return provider.Result{Response: `{"verdict":"approve","summary":"ok","inspected_scope":["main.go"],"unverified_areas":[],"findings":[]}`}
+				}),
+				"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					claudeCriticCalls++
+					return provider.Result{Response: `{"verdict":"approve","summary":"ok","inspected_scope":["main.go"],"unverified_areas":[],"findings":[]}`}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt:   "implement feature",
+				Provider: "agy",
+				Dir:      dir,
+			},
+			CriticModel: "opus",
+			MaxRounds:   1,
+		})
+		if !got.OK || got.Critic != "claude" || claudeCriticCalls != 1 {
+			t.Fatalf("Refine() = (OK=%v, Critic=%q, claudeCriticCalls=%d, Err=%q), want OK with explicit claude critic", got.OK, got.Critic, claudeCriticCalls, got.Error)
+		}
+
+		// Explicit Run pin to claude bypasses claude's reserve, while fallback codex remains blocked by reserve.
+		codexFallbackCalls := 0
+		claudeFailCalls := 0
+		r.Providers["claude"] = executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+			claudeFailCalls++
+			return provider.Result{ReturnCode: 1, Error: &provider.Error{Class: quota.TransientExecError, Err: errors.New("claude failed")}}
+		})
+		r.Providers["codex"] = executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+			codexFallbackCalls++
+			return provider.Result{Response: "fallback"}
+		})
+		runGot := r.Run(context.Background(), Request{
+			Prompt:   "review code",
+			Role:     "critic",
+			Provider: "claude",
+			Dir:      dir,
+		})
+		if runGot.OK || claudeFailCalls != 1 || codexFallbackCalls != 0 {
+			t.Fatalf("Run() = (OK=%v, claudeFailCalls=%d, codexFallbackCalls=%d), want claude tried once and codex fallback blocked by reserve", runGot.OK, claudeFailCalls, codexFallbackCalls)
+		}
+	})
+}
+
+func TestRefineBuilderRetryRespectsQuotaReserve(t *testing.T) {
+	now := time.Now()
+	newCfg := func() provider.ModelConfig {
+		cfg := provider.DefaultModelConfig()
+		cfg.Providers = []string{"claude", "codex", "agy"}
+		cfg.RoleMinRemainingQuota = map[string]map[string]map[string]float64{
+			"builder": {
+				"claude": {"seven_day": 0.20},
+			},
+		}
+		return cfg
+	}
+
+	t.Run("automatic builder selection blocked on retry after crossing reserve", func(t *testing.T) {
+		cfg := newCfg()
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		dir := workflowRepo(t)
+		claudeCalls := 0
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					claudeCalls++
+					workflowWrite(t, dir, "main.go", "package main\nfunc v() {}\n")
+					return provider.Result{
+						Response: "built",
+						RateLimitWindows: map[string]quota.Window{
+							"seven_day": {Utilization: 0.90, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now},
+						},
+					}
+				}),
+				"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					return provider.Result{Response: approval}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt: "implement feature",
+				Tier:   "balanced",
+				Dir:    dir,
+			},
+			Verify:    []string{"false"},
+			MaxRounds: 1,
+		})
+		if got.OK {
+			t.Fatalf("Refine() = OK, want failure when automatically selected builder crosses reserve before retry")
+		}
+		if claudeCalls != 1 {
+			t.Fatalf("claudeCalls = %d, want 1 (retry must be blocked by quota_reserve)", claudeCalls)
+		}
+	})
+
+	t.Run("fallback builder from different pinned provider blocked on retry after crossing reserve", func(t *testing.T) {
+		cfg := newCfg()
+		cfg.Providers = []string{"codex", "agy", "claude"}
+		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+		dir := workflowRepo(t)
+		claudeCalls := 0
+		r := &Runner{
+			Config: &cfg,
+			Store:  store,
+			Providers: map[string]Executor{
+				"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					return provider.Result{ReturnCode: 1, Error: &provider.Error{Class: quota.TransientExecError, Err: errors.New("codex failed")}}
+				}),
+				"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					claudeCalls++
+					workflowWrite(t, dir, "main.go", "package main\nfunc v() {}\n")
+					return provider.Result{
+						Response: "built",
+						RateLimitWindows: map[string]quota.Window{
+							"seven_day": {Utilization: 0.90, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now},
+						},
+					}
+				}),
+				"agy": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					return provider.Result{Response: approval}
+				}),
+			},
+		}
+
+		got := r.Refine(context.Background(), RefineRequest{
+			Request: Request{
+				Prompt:   "implement feature",
+				Provider: "codex",
+				Tier:     "balanced",
+				Dir:      dir,
+			},
+			CriticModel: "gemini-4-neon-medium",
+			Verify:      []string{"false"},
+			MaxRounds:   1,
+		})
+		if got.OK {
+			t.Fatalf("Refine() = OK, want failure when fallback builder crosses reserve before retry")
+		}
+		if claudeCalls != 1 {
+			t.Fatalf("claudeCalls = %d, want 1 (fallback builder retry must be blocked by quota_reserve)", claudeCalls)
+		}
+	})
+
+	t.Run("explicitly pinned builder family bypasses reserve on retry", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			provider string
+			model    string
+		}{
+			{name: "provider pin", provider: "claude"},
+			{name: "model family pin", model: "opus"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := newCfg()
+				store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+				dir := workflowRepo(t)
+				claudeCalls := 0
+				criticCalls := 0
+				r := &Runner{
+					Config: &cfg,
+					Store:  store,
+					Providers: map[string]Executor{
+						"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+							claudeCalls++
+							workflowWrite(t, dir, "main.go", fmt.Sprintf("package main\n// pass %d\n", claudeCalls))
+							return provider.Result{
+								Response: "built",
+								RateLimitWindows: map[string]quota.Window{
+									"seven_day": {Utilization: 0.90, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now},
+								},
+							}
+						}),
+						"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+							criticCalls++
+							if criticCalls == 1 {
+								return provider.Result{Response: revision}
+							}
+							return provider.Result{Response: approval}
+						}),
+					},
+				}
+
+				got := r.Refine(context.Background(), RefineRequest{
+					Request: Request{
+						Prompt:   "implement feature",
+						Provider: tc.provider,
+						Model:    tc.model,
+						Tier:     "balanced",
+						Dir:      dir,
+					},
+					MaxRounds: 1,
+				})
+				if !got.OK || claudeCalls != 2 {
+					t.Fatalf("Refine() = (OK=%v, claudeCalls=%d, Err=%q), want OK and 2 claude calls", got.OK, claudeCalls, got.Error)
+				}
+			})
+		}
+	})
 }

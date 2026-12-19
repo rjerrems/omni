@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,175 @@ import (
 )
 
 func near(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
+
+func TestValidateDecisionEvaluated(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Envelope)
+	}{
+		{"valid", nil},
+		{"missing payload", func(e *Envelope) { e.DecisionEvaluated = nil }},
+		{"wrong type", func(e *Envelope) { e.Type = EventAttemptFinished }},
+		{"with human outcome", func(e *Envelope) { e.HumanOutcome = &HumanOutcomePayload{Outcome: "shipped"} }},
+		{"human outcome with decision", func(e *Envelope) {
+			e.Type = EventHumanOutcome
+			e.HumanOutcome = &HumanOutcomePayload{Outcome: "shipped"}
+		}},
+		{"with another payload", func(e *Envelope) { e.AttemptFinished = &AttemptFinishedPayload{} }},
+		{"unknown outcome", func(e *Envelope) { e.DecisionEvaluated.Outcome = "unknown" }},
+		{"free-form hook", func(e *Envelope) { e.DecisionEvaluated.Hook = "example prompt text" }},
+		{"path as provider", func(e *Envelope) { e.DecisionEvaluated.Provider = "/private/path" }},
+		{"path as model", func(e *Envelope) { e.DecisionEvaluated.Model = "/private/path" }},
+		{"free-form action", func(e *Envelope) { e.DecisionEvaluated.Action = "example finding title" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := Envelope{Type: EventDecisionEvaluated, WorkflowID: "wf-test", DecisionEvaluated: &DecisionEvaluatedPayload{
+				Hook: "classify_semantic", Provider: "vertex", Model: "test-model", Outcome: "ok", Action: "risk_high",
+			}}
+			if tc.mutate != nil {
+				tc.mutate(&e)
+			}
+			if err := Validate(e); (err == nil) != (tc.mutate == nil) {
+				t.Errorf("Validate() = %v", err)
+			}
+		})
+	}
+}
+
+func TestGenerateReportDecisions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	emitter := &Emitter{Path: path}
+	cost := 0.125
+	now := time.Now()
+	for _, p := range []DecisionEvaluatedPayload{
+		{Hook: "merge_dual_findings", Provider: "codex", Outcome: "ok"},
+		{Hook: "check_diff_policy", Provider: "vertex", Model: "model-b", Outcome: "ok", Action: "none"},
+		{Hook: "check_diff_policy", Provider: "vertex", Model: "model-a", Outcome: "invalid", DurationMS: 75, Usage: &NormalizedUsage{TotalTokens: 5}},
+		{Hook: "check_diff_policy", Provider: "claude", Model: "model-z", Outcome: "ok", Action: "none"},
+		{Hook: "check_diff_policy", Provider: "vertex", Model: "model-a", Outcome: "ok", DurationMS: 25, Action: "policy_flagged", Count: 2, Usage: &NormalizedUsage{TotalTokens: 15, CostUSD: &cost}},
+		{Hook: "check_diff_policy", Provider: "vertex", Model: "model-a", Outcome: "timeout", DurationMS: 100, Action: "none"},
+		{Hook: "check_diff_policy", Provider: "vertex", Model: "model-a", Outcome: "error", DurationMS: 50},
+	} {
+		if err := emitter.Emit(Envelope{Type: EventDecisionEvaluated, Timestamp: now.Format(time.RFC3339Nano), DecisionEvaluated: &p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := GenerateReport([]string{path}, time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []DecisionStats{
+		{Hook: "check_diff_policy", Provider: "claude", Model: "model-z", Calls: 1, OK: 1},
+		{Hook: "check_diff_policy", Provider: "vertex", Model: "model-a", Calls: 4, OK: 1, Timeouts: 1, Errors: 1, Invalid: 1,
+			P50MS: 50, P90MS: 100, TotalTokens: 20, CostUSD: cost, Actions: map[string]int{"policy_flagged": 1}},
+		{Hook: "check_diff_policy", Provider: "vertex", Model: "model-b", Calls: 1, OK: 1},
+		{Hook: "merge_dual_findings", Provider: "codex", Calls: 1, OK: 1},
+	}
+	if !reflect.DeepEqual(rep.Decisions, want) {
+		t.Errorf("decisions = %+v, want %+v", rep.Decisions, want)
+	}
+	txt := FormatReportText(rep)
+	for _, line := range []string{
+		"\nDecisions\n",
+		"check_diff_policy vertex/model-a calls=4 ok=1 timeouts=1 errors=1 invalid=1 p50=50ms p90=100ms tokens=20 cost=$0.1250  actions: policy_flagged=1",
+	} {
+		if !strings.Contains(txt, line) {
+			t.Errorf("report missing %q in:\n%s", line, txt)
+		}
+	}
+	rep, err = GenerateReport([]string{path}, time.Hour, now.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Decisions) != 0 || strings.Contains(FormatReportText(rep), "\nDecisions\n") || strings.Contains(string(data), `"decisions"`) {
+		t.Errorf("empty report includes decisions: %s", data)
+	}
+}
+
+func TestGenerateReportDecisionValidation(t *testing.T) {
+	now := time.Now().UTC()
+	ts := now.Format(time.RFC3339Nano)
+	historical := fmt.Sprintf(`{"type":"attempt_finished","timestamp":%q,"workflow_id":"wf-hist","attempt_finished":{"provider":"codex","model":"gpt-5","ok":true,"duration_ms":10}}`, ts)
+
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{
+			name: "path in provider",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","provider":"/private/path","outcome":"ok"}}`, ts),
+		},
+		{
+			name: "path in model",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","provider":"vertex","model":"/tmp/model","outcome":"ok"}}`, ts),
+		},
+		{
+			name: "free-form hook",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"free form prompt text","provider":"vertex","outcome":"ok"}}`, ts),
+		},
+		{
+			name: "free-form action",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","provider":"vertex","outcome":"ok","action":"some free form text"}}`, ts),
+		},
+		{
+			name: "control characters",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"workflow_id":"wf\u0007bad","decision_evaluated":{"hook":"check_stall","provider":"vertex","outcome":"ok"}}`, ts),
+		},
+		{
+			name: "missing hook",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"provider":"vertex","outcome":"ok"}}`, ts),
+		},
+		{
+			name: "missing provider",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","outcome":"ok"}}`, ts),
+		},
+		{
+			name: "unknown outcome",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","provider":"vertex","outcome":"unknown"}}`, ts),
+		},
+		{
+			name: "negative duration",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","provider":"vertex","outcome":"ok","duration_ms":-1}}`, ts),
+		},
+		{
+			name: "negative count",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","provider":"vertex","outcome":"ok","count":-1}}`, ts),
+		},
+		{
+			name: "negative usage tokens",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","provider":"vertex","outcome":"ok","usage":{"total_tokens":-5}}}`, ts),
+		},
+		{
+			name: "negative usage cost",
+			line: fmt.Sprintf(`{"type":"decision_evaluated","timestamp":%q,"decision_evaluated":{"hook":"check_stall","provider":"vertex","outcome":"ok","usage":{"cost_usd":-0.01}}}`, ts),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			content := historical + "\n" + tc.line + "\n"
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rep, err := GenerateReport([]string{path}, time.Hour, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.DataQuality.MalformedLines != 1 {
+				t.Errorf("MalformedLines = %d, want 1", rep.DataQuality.MalformedLines)
+			}
+			if rep.DataQuality.TotalEvents != 1 {
+				t.Errorf("TotalEvents = %d, want 1", rep.DataQuality.TotalEvents)
+			}
+			if len(rep.Decisions) != 0 {
+				t.Errorf("Decisions = %+v, want empty", rep.Decisions)
+			}
+		})
+	}
+}
 
 func TestClaude55ReferencePricing(t *testing.T) {
 	cases := []struct {

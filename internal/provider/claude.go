@@ -2,9 +2,12 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/rjerrems/omni/internal/quota"
 )
@@ -110,6 +113,69 @@ func (c Claude) approvedUsageModel(used string) bool {
 	return err == nil && approved == match[1]
 }
 
+// parseClaudeStdout extracts the last result envelope and latest rate-limit observations.
+func parseClaudeStdout(stdout string) (envelope string, windows map[string]quota.Window) {
+	envelope = stdout
+	record := func(name string, data []byte) {
+		if strings.TrimSpace(name) == "" {
+			return
+		}
+		var w struct {
+			Utilization *float64 `json:"utilization"`
+			ResetsAt    int64    `json:"resetsAt"`
+			Status      string   `json:"status"`
+		}
+		if json.Unmarshal(data, &w) != nil || w.Utilization == nil || w.ResetsAt <= 0 {
+			return
+		}
+		utilization := *w.Utilization
+		if utilization < 0 || math.IsNaN(utilization) || math.IsInf(utilization, 0) {
+			return
+		}
+		if windows == nil {
+			windows = make(map[string]quota.Window)
+		}
+		windows[name] = quota.Window{Utilization: utilization, ResetsAt: time.Unix(w.ResetsAt, 0).UTC(), Status: w.Status}
+	}
+	for line := range strings.SplitSeq(stdout, "\n") {
+		if !strings.Contains(line, `"rate_limit_event"`) && !strings.Contains(line, `"result"`) {
+			continue
+		}
+		data := []byte(line)
+		var event struct {
+			Type          string          `json:"type"`
+			RateLimitType string          `json:"rateLimitType"`
+			RateLimitInfo json.RawMessage `json:"rate_limit_info"`
+		}
+		if json.Unmarshal(data, &event) != nil {
+			continue
+		}
+		switch event.Type {
+		case "result":
+			envelope = line
+		case "rate_limit_event":
+			if event.RateLimitType != "" {
+				record(event.RateLimitType, data)
+			}
+			var info struct {
+				RateLimitType  string                     `json:"rateLimitType"`
+				UnifiedWindows map[string]json.RawMessage `json:"unifiedWindows"`
+			}
+			if json.Unmarshal(event.RateLimitInfo, &info) != nil {
+				continue
+			}
+			if info.RateLimitType != "" {
+				record(info.RateLimitType, event.RateLimitInfo)
+			}
+			// Valid unified windows take precedence over the single-window fallback.
+			for name, window := range info.UnifiedWindows {
+				record(name, window)
+			}
+		}
+	}
+	return envelope, windows
+}
+
 // Execute runs the claude CLI for req using c.Config (or ActiveModelConfig() when nil).
 func (c Claude) Execute(ctx context.Context, req Request) Result {
 	if err := validateStandardSpeed("claude", req.Speed); err != nil {
@@ -126,7 +192,7 @@ func (c Claude) Execute(ctx context.Context, req Request) Result {
 	if req.NoFileTools {
 		env = ScrubResearchEnv(env, "claude")
 	}
-	args := []string{"-p", "--output-format", "json", "--model", model, "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence", "--strict-mcp-config"}
+	args := []string{"-p", "--output-format", "stream-json", "--model", model, "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence", "--strict-mcp-config", "--verbose"}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}
@@ -166,6 +232,7 @@ func (c Claude) Execute(ctx context.Context, req Request) Result {
 		}
 	}
 	output, result := c.run(ctx, req, args, env)
+	output.Stdout, result.RateLimitWindows = parseClaudeStdout(output.Stdout)
 	envelope, result := decodeEnvelope(output, result)
 	if result.Error != nil && result.Error.Class == quota.AuthOrBinaryError && result.ReturnCode != 127 {
 		result = fail(result, quota.AuthOrBinaryError, fmt.Errorf("%w; hint: run \"claude auth login\" or export CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY in non-interactive environments", result.Error))

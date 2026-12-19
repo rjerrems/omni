@@ -167,7 +167,7 @@ func TestExamplesModelConfigs(t *testing.T) {
 				}
 				for _, key := range []string{
 					"providers", "disabled_providers", "tiers", "roles", "balance_roles",
-					"role_fallback_providers", "routing_priors", "pairing_preference", "decision_model", "provider_models",
+					"role_fallback_providers", "role_min_remaining_quota", "routing_priors", "pairing_preference", "decision_model", "provider_models",
 				} {
 					if _, ok := fields[key]; !ok {
 						t.Errorf("%s missing top-level key %q", tc.relPath, key)
@@ -189,8 +189,22 @@ func TestExamplesModelConfigs(t *testing.T) {
 				if !maps.Equal(cfg.DecisionModel.Models, wantDecisionModels) {
 					t.Errorf("DecisionModel.Models = %v, want %v", cfg.DecisionModel.Models, wantDecisionModels)
 				}
+				decisionFields, ok := fields["decision_model"].(map[string]any)
+				if !ok {
+					t.Fatalf("%s decision_model = %T, want object", tc.relPath, fields["decision_model"])
+				}
+				if project, ok := decisionFields["vertex_project"].(string); !ok || project != "" {
+					t.Errorf("%s decision_model.vertex_project = %#v, want an explicit empty string", tc.relPath, decisionFields["vertex_project"])
+				}
+				if cfg.DecisionModel.VertexProject != "" {
+					t.Errorf("DecisionModel.VertexProject = %q, want an empty string", cfg.DecisionModel.VertexProject)
+				}
 				if cfg.DecisionModel.TimeoutSeconds != 15 {
 					t.Errorf("DecisionModel.TimeoutSeconds = %d, want 15", cfg.DecisionModel.TimeoutSeconds)
+				}
+				wantReserves := map[string]float64{"seven_day": 0.2}
+				if got := cfg.RoleMinRemainingQuotas("builder", "claude"); !maps.Equal(got, wantReserves) {
+					t.Errorf("RoleMinRemainingQuotas(builder, claude) = %v, want %v", got, wantReserves)
 				}
 				providerModels, ok := fields["provider_models"].(map[string]any)
 				if !ok {
@@ -392,5 +406,22 @@ func TestExamplesQuotaState(t *testing.T) {
 	}
 	if !hasClaudeAffinity {
 		t.Errorf("Prefixes = %+v, want a Claude affinity for claude-sonnet-5-5 with non-zero Until", state.Prefixes)
+	}
+	claudeWindows, ok := state.Windows["claude"]
+	if !ok || len(claudeWindows) < 2 {
+		t.Fatalf("Windows[claude] = %+v (ok=%v), want at least 2 windows", claudeWindows, ok)
+	}
+	for _, name := range []string{"five_hour", "seven_day"} {
+		w, ok := claudeWindows[name]
+		if !ok {
+			t.Errorf("Windows[claude][%q] missing", name)
+			continue
+		}
+		if w.Utilization < 0 || w.Utilization > 1 {
+			t.Errorf("Windows[claude][%q].Utilization = %v, want in [0, 1]", name, w.Utilization)
+		}
+		if w.ResetsAt.IsZero() || w.UpdatedAt.IsZero() {
+			t.Errorf("Windows[claude][%q] timestamps = (resets_at=%v, updated_at=%v), want non-zero", name, w.ResetsAt, w.UpdatedAt)
+		}
 	}
 }

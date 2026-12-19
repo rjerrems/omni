@@ -92,6 +92,20 @@ func telemetryEnvelope(req Request, typ string) telemetry.Envelope {
 	}
 }
 
+func (r *Runner) emitDecisionEvaluated(req Request, p telemetry.DecisionEvaluatedPayload) {
+	if p.Hook == "" || p.Provider == "" {
+		return
+	}
+	p.Hook = enumOf(p.Hook, "other")
+	p.Provider = slugOr(p.Provider, "other")
+	p.Model = slugOr(p.Model, "")
+	p.Outcome = enumOf(p.Outcome, "error")
+	p.Action = enumOf(p.Action, "none")
+	env := telemetryEnvelope(req, telemetry.EventDecisionEvaluated)
+	env.DecisionEvaluated = &p
+	r.emitTelemetry(env)
+}
+
 func (r *Runner) emitWorkflowStarted(req Request, subcommand string) {
 	env := telemetryEnvelope(req, telemetry.EventWorkflowStarted)
 	payload := &telemetry.WorkflowStartedPayload{

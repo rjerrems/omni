@@ -1,14 +1,18 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/rjerrems/omni/internal/decision2"
 )
 
 var modelSuffixPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
@@ -53,6 +57,7 @@ type DecisionModelConfig struct {
 	Providers      []string          `json:"providers,omitempty"`
 	Models         map[string]string `json:"models,omitempty"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
+	VertexProject  string            `json:"vertex_project,omitempty"`
 }
 
 // Validate checks the decision policy retained by both normal loads and forced resets.
@@ -63,9 +68,12 @@ func (c *DecisionModelConfig) Validate() error {
 	if c.TimeoutSeconds < 0 {
 		return fmt.Errorf("decision_model.timeout_seconds must not be negative")
 	}
+	if c.VertexProject != "" && !decision2.ValidProject(c.VertexProject) {
+		return fmt.Errorf("decision_model.vertex_project must be a valid GCP project")
+	}
 	known := func(name string) bool {
 		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "claude", "codex", "agy":
+		case "claude", "codex", "agy", "vertex":
 			return true
 		default:
 			return false
@@ -104,8 +112,11 @@ type ModelConfig struct {
 	BalanceRoles []string `json:"balance_roles,omitempty"`
 	// RoleFallbackProviders maps normalized role names to ordered fallback provider names
 	// demoted behind primary providers when routing without an explicit pin.
-	RoleFallbackProviders map[string][]string  `json:"role_fallback_providers,omitempty"`
-	DecisionModel         *DecisionModelConfig `json:"decision_model,omitempty"`
+	RoleFallbackProviders map[string][]string `json:"role_fallback_providers,omitempty"`
+	// RoleMinRemainingQuota maps normalized role -> normalized provider -> normalized window name
+	// -> minimum remaining quota fraction in (0, 1].
+	RoleMinRemainingQuota map[string]map[string]map[string]float64 `json:"role_min_remaining_quota,omitempty"`
+	DecisionModel         *DecisionModelConfig                     `json:"decision_model,omitempty"`
 }
 
 // DefaultModelConfig returns the standard configuration with claude, codex, and agy.
@@ -250,24 +261,37 @@ func LookupProviderModel(m map[string]ProviderModelConfig, provider string) (Pro
 	return ProviderModelConfig{}, false
 }
 
-// TierModel returns a role-specific tier model, global tier model, or provider default.
-func (c ModelConfig) TierModel(role, tier, prov string) (string, bool) {
+// RoleTierModel returns only the provider's role_tiers[role][tier] override,
+// without falling back to global tiers or the provider's default model.
+func (c ModelConfig) RoleTierModel(role, tier, prov string) (string, bool) {
 	role = NormalizeRole(role)
 	tier = strings.ToLower(strings.TrimSpace(tier))
 	prov = strings.ToLower(strings.TrimSpace(prov))
+	if role == "" {
+		return "", false
+	}
 	pm, _ := LookupProviderModel(c.ProviderModels, prov)
-	if role != "" {
-		if model, _ := lookupModelMapping(pm.RoleTiers[role], tier); model != "" {
-			return model, true
-		}
-		for key, tiers := range pm.RoleTiers {
-			if key != role && NormalizeRole(key) == role {
-				if model, _ := lookupModelMapping(tiers, tier); model != "" {
-					return model, true
-				}
+	if model, _ := lookupModelMapping(pm.RoleTiers[role], tier); model != "" {
+		return model, true
+	}
+	for key, tiers := range pm.RoleTiers {
+		if key != role && NormalizeRole(key) == role {
+			if model, _ := lookupModelMapping(tiers, tier); model != "" {
+				return model, true
 			}
 		}
 	}
+	return "", false
+}
+
+// TierModel returns a role-specific tier model, global tier model, or provider default.
+func (c ModelConfig) TierModel(role, tier, prov string) (string, bool) {
+	if model, ok := c.RoleTierModel(role, tier, prov); ok {
+		return model, true
+	}
+	tier = strings.ToLower(strings.TrimSpace(tier))
+	prov = strings.ToLower(strings.TrimSpace(prov))
+	pm, _ := LookupProviderModel(c.ProviderModels, prov)
 	if model, ok := lookupModelMapping(c.Tiers[tier], prov); ok {
 		return model, true
 	}
@@ -316,6 +340,180 @@ func (c ModelConfig) RoleFallbackRank(role, provider string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// RoleMinRemainingQuotas returns the configured per-window minimum remaining quota
+// thresholds for (role, provider), supporting case-insensitive and role-alias lookup.
+func (c ModelConfig) RoleMinRemainingQuotas(role, provider string) map[string]float64 {
+	if len(c.RoleMinRemainingQuota) == 0 {
+		return nil
+	}
+	normRole := NormalizeRole(role)
+	if normRole == "" {
+		return nil
+	}
+	normProv := strings.ToLower(strings.TrimSpace(provider))
+	if normProv == "" {
+		return nil
+	}
+	provMap, ok := c.RoleMinRemainingQuota[normRole]
+	if !ok {
+		for _, k := range slices.Sorted(maps.Keys(c.RoleMinRemainingQuota)) {
+			if NormalizeRole(k) == normRole {
+				provMap = c.RoleMinRemainingQuota[k]
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok || len(provMap) == 0 {
+		return nil
+	}
+	if winMap, exists := provMap[normProv]; exists {
+		return winMap
+	}
+	for _, k := range slices.Sorted(maps.Keys(provMap)) {
+		if strings.ToLower(strings.TrimSpace(k)) == normProv {
+			return provMap[k]
+		}
+	}
+	return nil
+}
+
+// RoleMinRemainingQuotaField decodes a top-level role_min_remaining_quota JSON
+// field while rejecting repeated occurrences of the field in the same object.
+type RoleMinRemainingQuotaField struct {
+	Set   bool
+	Quota map[string]map[string]map[string]float64
+}
+
+// UnmarshalJSON decodes raw into f and rejects repeated top-level occurrences.
+func (f *RoleMinRemainingQuotaField) UnmarshalJSON(raw []byte) error {
+	if f.Set {
+		return fmt.Errorf("duplicate role_min_remaining_quota field")
+	}
+	f.Set = true
+	decoded, err := DecodeRoleMinRemainingQuota(raw)
+	if err != nil {
+		return err
+	}
+	f.Quota = decoded
+	return nil
+}
+
+// DecodeRoleMinRemainingQuota decodes and normalizes a role_min_remaining_quota
+// JSON object while rejecting duplicate keys at the role, provider, or window
+// levels (both exact repeats and normalized collisions).
+func DecodeRoleMinRemainingQuota(raw json.RawMessage) (map[string]map[string]map[string]float64, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("decode role_min_remaining_quota: %w", err)
+	}
+	if tok != json.Delim('{') {
+		return nil, fmt.Errorf("decode role_min_remaining_quota: expected JSON object, got %v", tok)
+	}
+
+	out := make(map[string]map[string]map[string]float64)
+	seenRoles := make(map[string]string)
+	for dec.More() {
+		roleTok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("decode role_min_remaining_quota role key: %w", err)
+		}
+		role, ok := roleTok.(string)
+		if !ok {
+			return nil, fmt.Errorf("decode role_min_remaining_quota: expected string role key, got %T", roleTok)
+		}
+		normRole := NormalizeRole(role)
+		switch normRole {
+		case "builder", "critic", "review", "research", "dual":
+		default:
+			return nil, fmt.Errorf("unknown role %q in role_min_remaining_quota", role)
+		}
+		if prev, exists := seenRoles[normRole]; exists {
+			return nil, fmt.Errorf("duplicate role %q in role_min_remaining_quota (conflicts with %q)", role, prev)
+		}
+		seenRoles[normRole] = role
+
+		provDelim, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("decode role_min_remaining_quota[%q]: %w", role, err)
+		}
+		if provDelim != json.Delim('{') {
+			return nil, fmt.Errorf("decode role_min_remaining_quota[%q]: expected JSON object, got %v", role, provDelim)
+		}
+		normProvs := make(map[string]map[string]float64)
+		seenProvs := make(map[string]string)
+		for dec.More() {
+			provTok, err := dec.Token()
+			if err != nil {
+				return nil, fmt.Errorf("decode role_min_remaining_quota[%q] provider key: %w", role, err)
+			}
+			prov, ok := provTok.(string)
+			if !ok {
+				return nil, fmt.Errorf("decode role_min_remaining_quota[%q]: expected string provider key, got %T", role, provTok)
+			}
+			normProv := strings.ToLower(strings.TrimSpace(prov))
+			if normProv == "" {
+				return nil, fmt.Errorf("empty provider in role_min_remaining_quota[%q]", role)
+			}
+			if prev, exists := seenProvs[normProv]; exists {
+				return nil, fmt.Errorf("duplicate provider %q in role_min_remaining_quota[%q] (conflicts with %q)", prov, role, prev)
+			}
+			seenProvs[normProv] = prov
+
+			winDelim, err := dec.Token()
+			if err != nil {
+				return nil, fmt.Errorf("decode role_min_remaining_quota[%q][%q]: %w", role, prov, err)
+			}
+			if winDelim != json.Delim('{') {
+				return nil, fmt.Errorf("decode role_min_remaining_quota[%q][%q]: expected JSON object, got %v", role, prov, winDelim)
+			}
+			normWins := make(map[string]float64)
+			seenWins := make(map[string]string)
+			for dec.More() {
+				winTok, err := dec.Token()
+				if err != nil {
+					return nil, fmt.Errorf("decode role_min_remaining_quota[%q][%q] window key: %w", role, prov, err)
+				}
+				win, ok := winTok.(string)
+				if !ok {
+					return nil, fmt.Errorf("decode role_min_remaining_quota[%q][%q]: expected string window key, got %T", role, prov, winTok)
+				}
+				normWin := strings.ToLower(strings.TrimSpace(win))
+				if normWin == "" {
+					return nil, fmt.Errorf("empty window name in role_min_remaining_quota[%q][%q]", role, prov)
+				}
+				if prev, exists := seenWins[normWin]; exists {
+					return nil, fmt.Errorf("duplicate window %q in role_min_remaining_quota[%q][%q] (conflicts with %q)", win, role, prov, prev)
+				}
+				seenWins[normWin] = win
+
+				var threshold float64
+				if err := dec.Decode(&threshold); err != nil {
+					return nil, fmt.Errorf("decode role_min_remaining_quota[%q][%q][%q]: %w", role, prov, win, err)
+				}
+				normWins[normWin] = threshold
+			}
+			if _, err := dec.Token(); err != nil {
+				return nil, fmt.Errorf("decode role_min_remaining_quota[%q][%q]: %w", role, prov, err)
+			}
+			normProvs[normProv] = normWins
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, fmt.Errorf("decode role_min_remaining_quota[%q]: %w", role, err)
+		}
+		out[normRole] = normProvs
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, fmt.Errorf("decode role_min_remaining_quota: %w", err)
+	}
+	return out, nil
 }
 
 // RoleAllowsConfigured reports whether provider is permitted for role under the configuration,
@@ -671,6 +869,53 @@ func validateConfig(cfg ModelConfig) error {
 			}
 		}
 	}
+	if len(cfg.RoleMinRemainingQuota) > 0 {
+		knownProvs := make(map[string]bool, len(provs))
+		for _, prov := range provs {
+			knownProvs[prov] = true
+		}
+		seenRoles := make(map[string]string, len(cfg.RoleMinRemainingQuota))
+		for _, role := range slices.Sorted(maps.Keys(cfg.RoleMinRemainingQuota)) {
+			normRole := NormalizeRole(role)
+			switch normRole {
+			case "builder", "critic", "review", "research", "dual":
+			default:
+				return fmt.Errorf("unknown role %q in role_min_remaining_quota", role)
+			}
+			if prev, exists := seenRoles[normRole]; exists {
+				return fmt.Errorf("duplicate role %q in role_min_remaining_quota (conflicts with %q)", role, prev)
+			}
+			seenRoles[normRole] = role
+			provMap := cfg.RoleMinRemainingQuota[role]
+			seenProvs := make(map[string]string, len(provMap))
+			for _, prov := range slices.Sorted(maps.Keys(provMap)) {
+				normProv := strings.ToLower(strings.TrimSpace(prov))
+				if normProv == "" || !knownProvs[normProv] {
+					return fmt.Errorf("unknown provider %q in role_min_remaining_quota[%q]", prov, role)
+				}
+				if prev, exists := seenProvs[normProv]; exists {
+					return fmt.Errorf("duplicate provider %q in role_min_remaining_quota[%q] (conflicts with %q)", prov, role, prev)
+				}
+				seenProvs[normProv] = prov
+				winMap := provMap[prov]
+				seenWins := make(map[string]string, len(winMap))
+				for _, win := range slices.Sorted(maps.Keys(winMap)) {
+					normWin := strings.ToLower(strings.TrimSpace(win))
+					if normWin == "" {
+						return fmt.Errorf("empty window name in role_min_remaining_quota[%q][%q]", role, prov)
+					}
+					if prev, exists := seenWins[normWin]; exists {
+						return fmt.Errorf("duplicate window %q in role_min_remaining_quota[%q][%q] (conflicts with %q)", win, role, prov, prev)
+					}
+					seenWins[normWin] = win
+					threshold := winMap[win]
+					if math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold <= 0 || threshold > 1 {
+						return fmt.Errorf("invalid threshold %v in role_min_remaining_quota[%q][%q][%q]: must be in (0, 1]", threshold, role, prov, win)
+					}
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -714,6 +959,7 @@ func LoadModelConfig(path string) (ModelConfig, error) {
 		PairingPreference     map[string][]string                  `json:"pairing_preference"`
 		BalanceRoles          *[]string                            `json:"balance_roles"`
 		RoleFallbackProviders map[string][]string                  `json:"role_fallback_providers"`
+		RoleMinRemainingQuota RoleMinRemainingQuotaField           `json:"role_min_remaining_quota"`
 		DecisionModel         *DecisionModelConfig                 `json:"decision_model"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -772,6 +1018,9 @@ func LoadModelConfig(path string) (ModelConfig, error) {
 			}
 			cfg.RoleFallbackProviders[key] = normProvs
 		}
+	}
+	if raw.RoleMinRemainingQuota.Set {
+		cfg.RoleMinRemainingQuota = raw.RoleMinRemainingQuota.Quota
 	}
 	for tierName, tierMap := range raw.Tiers {
 		normTier := strings.ToLower(strings.TrimSpace(tierName))
@@ -986,6 +1235,16 @@ func deepCopyConfig(c ModelConfig) ModelConfig {
 			cp.RoleFallbackProviders[k] = cloneStrings(v)
 		}
 	}
+	if c.RoleMinRemainingQuota != nil {
+		cp.RoleMinRemainingQuota = make(map[string]map[string]map[string]float64, len(c.RoleMinRemainingQuota))
+		for role, provs := range c.RoleMinRemainingQuota {
+			pc := make(map[string]map[string]float64, len(provs))
+			for prov, wins := range provs {
+				pc[prov] = maps.Clone(wins)
+			}
+			cp.RoleMinRemainingQuota[role] = pc
+		}
+	}
 	if c.DecisionModel != nil {
 		decision := *c.DecisionModel
 		decision.Providers = cloneStrings(decision.Providers)
@@ -1027,6 +1286,37 @@ func AutomaticCriticEffort(tier, rawModel, canonicalModel string) string {
 	default:
 		return "low"
 	}
+}
+
+// ModelEffortSuffix returns the trailing effort suffix ("low", "medium",
+// "high", or "xhigh") of model, or "" when none is present.
+func ModelEffortSuffix(model string) string {
+	norm := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasSuffix(norm, "-low"):
+		return "low"
+	case strings.HasSuffix(norm, "-medium"):
+		return "medium"
+	case strings.HasSuffix(norm, "-xhigh"):
+		return "xhigh"
+	case strings.HasSuffix(norm, "-high"):
+		return "high"
+	default:
+		return ""
+	}
+}
+
+// RoleTierEffort returns the reasoning effort for a routed candidate, honoring
+// a configured role_tiers suffix when rawModel was not explicitly pinned.
+func RoleTierEffort(cfg *ModelConfig, role, tier, prov, rawModel, canonicalModel string) string {
+	if strings.TrimSpace(rawModel) == "" && cfg != nil {
+		if rtm, ok := cfg.RoleTierModel(role, tier, prov); ok {
+			if s := ModelEffortSuffix(rtm); s != "" {
+				return s
+			}
+		}
+	}
+	return DefaultTierEffort(tier, canonicalModel)
 }
 
 // DefaultTierEffort returns the default reasoning effort for a tier and canonical model.

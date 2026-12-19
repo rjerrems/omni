@@ -35,6 +35,7 @@ const (
 	EventReviewObserved    = "review_observed"
 	EventQuotaTransitioned = "quota_transitioned"
 	EventHumanOutcome      = "human_outcome"
+	EventDecisionEvaluated = "decision_evaluated"
 )
 
 // Envelope wraps exactly one payload pointer matching Type.
@@ -59,6 +60,19 @@ type Envelope struct {
 	ReviewObserved    *ReviewObservedPayload    `json:"review_observed,omitempty"`
 	QuotaTransitioned *QuotaTransitionedPayload `json:"quota_transitioned,omitempty"`
 	HumanOutcome      *HumanOutcomePayload      `json:"human_outcome,omitempty"`
+	DecisionEvaluated *DecisionEvaluatedPayload `json:"decision_evaluated,omitempty"`
+}
+
+// DecisionEvaluatedPayload records one decision-model attempt and its applied action.
+type DecisionEvaluatedPayload struct {
+	Hook       string           `json:"hook" telemetry:"enum"`
+	Provider   string           `json:"provider" telemetry:"slug"`
+	Model      string           `json:"model,omitempty" telemetry:"slug"`
+	Outcome    string           `json:"outcome" telemetry:"enum"`
+	DurationMS int64            `json:"duration_ms"`
+	Usage      *NormalizedUsage `json:"usage,omitempty"`
+	Action     string           `json:"action,omitempty" telemetry:"enum"`
+	Count      int              `json:"count,omitempty"`
 }
 
 // HumanOutcomePayload records a closed-set label supplied by a human.
@@ -71,14 +85,24 @@ func Validate(env Envelope) error {
 	if (env.Type == EventHumanOutcome) != (env.HumanOutcome != nil) {
 		return errors.New("human_outcome payload must match the event type")
 	}
-	if env.HumanOutcome != nil {
-		if env.WorkflowID == "" {
-			return errors.New("human_outcome requires a workflow_id")
+	if (env.Type == EventDecisionEvaluated) != (env.DecisionEvaluated != nil) {
+		return errors.New("decision_evaluated payload must match the event type")
+	}
+	if env.HumanOutcome != nil && env.WorkflowID == "" {
+		return errors.New("human_outcome requires a workflow_id")
+	}
+	if p := env.DecisionEvaluated; p != nil {
+		switch p.Outcome {
+		case "ok", "timeout", "error", "invalid":
+		default:
+			return errors.New("invalid decision_evaluated outcome")
 		}
+	}
+	if env.HumanOutcome != nil || env.DecisionEvaluated != nil {
 		if env.WorkflowStarted != nil || env.WorkflowFinished != nil || env.RouteDecided != nil ||
 			env.AttemptStarted != nil || env.AttemptFinished != nil || env.VerifyFinished != nil ||
 			env.ReviewObserved != nil || env.QuotaTransitioned != nil {
-			return errors.New("human_outcome must be the only payload")
+			return fmt.Errorf("%s must be the only payload", env.Type)
 		}
 	}
 	return validate(reflect.ValueOf(env), "Envelope")

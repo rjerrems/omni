@@ -2,8 +2,10 @@ package quota
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -363,6 +365,7 @@ func TestEmptyStorePath(t *testing.T) {
 		{name: "Reset", fn: func(s *Store) error { return s.Reset(ctx) }},
 		{name: "Record RateLimited", fn: func(s *Store) error { return s.Record(ctx, "claude", "model", RateLimited, "429", now) }},
 		{name: "Record ContractError", fn: func(s *Store) error { return s.Record(ctx, "claude", "model", ContractError, "invalid schema", now) }},
+		{name: "RecordWindows", fn: func(s *Store) error { return s.RecordWindows(ctx, "", nil, now) }},
 		{name: "Success", fn: func(s *Store) error { return s.Success(ctx, "claude", "model", "", now) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -470,6 +473,186 @@ func TestStateWithActive(t *testing.T) {
 			}
 			if state.Entries[tc.key].Active {
 				t.Errorf("original state[%q].Active mutated to true", tc.key)
+			}
+		})
+	}
+}
+
+func TestWindowUtilizationAndRecordValidation(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 10, 24, 13, 0, 0, 0, time.UTC)
+	future := now.Add(time.Hour)
+	for _, tc := range []struct {
+		name  string
+		input Window
+		valid bool
+	}{
+		{"active", Window{Utilization: 1.2, ResetsAt: future}, true},
+		{"zero utilization", Window{ResetsAt: future}, true},
+		{"expires at now", Window{ResetsAt: now}, false},
+		{"expired", Window{ResetsAt: now.Add(-time.Second)}, false},
+		{"zero reset", Window{Utilization: 0.5}, false},
+		{"negative", Window{Utilization: -0.1, ResetsAt: future}, false},
+		{"NaN", Window{Utilization: math.NaN(), ResetsAt: future}, false},
+		{"positive infinity", Window{Utilization: math.Inf(1), ResetsAt: future}, false},
+		{"negative infinity", Window{Utilization: math.Inf(-1), ResetsAt: future}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := State{Windows: map[string]map[string]Window{"claude": {"five_hour": tc.input}}}
+			got, ok := state.WindowUtilization(" Claude ", " FIVE_HOUR ", now)
+			if ok != tc.valid || (ok && got != tc.input.Utilization) || (!ok && got != 0) {
+				t.Errorf("WindowUtilization = (%v, %t), valid = %t", got, ok, tc.valid)
+			}
+			store := &Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+			if err := store.RecordWindows(ctx, " Claude ", map[string]Window{" FIVE_HOUR ": tc.input}, now); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.valid {
+				if _, err := os.Stat(store.Path); !os.IsNotExist(err) {
+					t.Fatalf("Stat after invalid observation = %v, want missing ledger", err)
+				}
+				return
+			}
+			saved, err := store.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := saved.WindowUtilization("claude", "five_hour", now); !ok || got != tc.input.Utilization {
+				t.Errorf("persisted WindowUtilization = (%v, %t), want (%v, true)", got, ok, tc.input.Utilization)
+			}
+		})
+	}
+}
+
+func TestRecordWindowsPersistenceAndReset(t *testing.T) {
+	ctx := context.Background()
+	store := &Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+	now := time.Date(2026, 10, 24, 13, 0, 0, 0, time.UTC)
+	later := now.Add(time.Minute)
+	reset := now.Add(time.Hour)
+	for _, tc := range []struct {
+		provider string
+		at       time.Time
+		input    map[string]Window
+	}{
+		{"elsewhere", now, map[string]Window{"expired": {ResetsAt: later}}},
+		{"claude", now, map[string]Window{"expired": {ResetsAt: later}, "older": {ResetsAt: now.Add(time.Second)}}},
+		{" CLAUDE ", later, map[string]Window{
+			" FIVE_HOUR ": {Utilization: 0.75, ResetsAt: reset.In(time.FixedZone("offset", 3600)), UpdatedAt: now, Status: "allowed"},
+			"invalid":     {Utilization: math.NaN(), ResetsAt: reset},
+			"":            {ResetsAt: reset},
+			" \t":         {ResetsAt: reset},
+		}},
+		{"claude", now, map[string]Window{"five_hour": {Utilization: 0.25, ResetsAt: reset}}},
+		{" ", later, map[string]Window{"ignored": {ResetsAt: reset}}},
+	} {
+		if err := store.RecordWindows(ctx, tc.provider, tc.input, tc.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := store.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string]Window{
+		"claude":    {"five_hour": {Utilization: 0.75, ResetsAt: reset, UpdatedAt: later, Status: "allowed"}},
+		"elsewhere": {"expired": {ResetsAt: later, UpdatedAt: now}},
+	}
+	if !reflect.DeepEqual(state.Windows, want) {
+		t.Errorf("Windows = %+v, want %+v", state.Windows, want)
+	}
+	if got, ok := state.WindowUtilization("claude", "missing", now); ok || got != 0 {
+		t.Errorf("missing WindowUtilization = (%v, %t), want (0, false)", got, ok)
+	}
+	if err := store.Reset(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err = store.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Windows != nil {
+		t.Errorf("Windows after Reset = %+v, want nil", state.Windows)
+	}
+}
+
+func TestRecordWindowsUtilizationAcrossResets(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 10, 24, 13, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	initial := Window{Utilization: 0.75, ResetsAt: reset, UpdatedAt: now, Status: "warning"}
+	later := now.Add(time.Minute)
+	for _, tc := range []struct {
+		name string
+		next Window
+		want Window
+	}{
+		{"same reset keeps higher utilization", Window{Utilization: 0.25, ResetsAt: reset}, initial},
+		{"same reset accepts an increase", Window{Utilization: 0.9, ResetsAt: reset}, Window{Utilization: 0.9, ResetsAt: reset, UpdatedAt: later}},
+		{"earlier reset cannot lower utilization", Window{Utilization: 0.25, ResetsAt: reset.Add(-time.Minute)}, initial},
+		{"later reset accepts lower utilization", Window{Utilization: 0.25, ResetsAt: reset.Add(time.Hour)}, Window{Utilization: 0.25, ResetsAt: reset.Add(time.Hour), UpdatedAt: later}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+			if err := store.RecordWindows(ctx, "claude", map[string]Window{"five_hour": initial}, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.RecordWindows(ctx, "claude", map[string]Window{"five_hour": tc.next}, later); err != nil {
+				t.Fatal(err)
+			}
+			state, err := store.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := state.Windows["claude"]["five_hour"]; got != tc.want {
+				t.Errorf("persisted window = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWithActiveCopiesWindows(t *testing.T) {
+	now := time.Date(2026, 10, 24, 13, 0, 0, 0, time.UTC)
+	window := Window{Utilization: 0.5, ResetsAt: now.Add(time.Hour)}
+	state := State{Windows: map[string]map[string]Window{"claude": {"five_hour": window}}}
+	copy := state.WithActive(now)
+	if got := copy.Windows["claude"]["five_hour"]; got != window {
+		t.Fatalf("copied window = %+v, want %+v", got, window)
+	}
+	delete(copy.Windows["claude"], "five_hour")
+	delete(copy.Windows, "claude")
+	if got := state.Windows["claude"]["five_hour"]; got != window {
+		t.Errorf("original window after changing copy = %+v, want %+v", got, window)
+	}
+	state.Windows = map[string]map[string]Window{}
+	if got := state.WithActive(now).Windows; got != nil {
+		t.Errorf("copied empty Windows = %+v, want nil", got)
+	}
+}
+
+func TestWithActiveOmitsExpiredAndInvalidWindows(t *testing.T) {
+	now := time.Date(2026, 10, 24, 13, 0, 0, 0, time.UTC)
+	active := Window{Utilization: 0.5, ResetsAt: now.Add(time.Hour)}
+	state := State{Windows: map[string]map[string]Window{
+		"claude": {
+			"active":   active,
+			"at_reset": {ResetsAt: now},
+			"invalid":  {Utilization: -0.1, ResetsAt: active.ResetsAt},
+		},
+		"codex": {"expired": {ResetsAt: now.Add(-time.Second)}},
+		"agy":   {},
+	}}
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want map[string]map[string]Window
+	}{
+		{"only active window remains", now, map[string]map[string]Window{"claude": {"active": active}}},
+		{"all windows expired", active.ResetsAt, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := state.WithActive(tc.at).Windows; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("WithActive().Windows = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

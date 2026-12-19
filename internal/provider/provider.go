@@ -267,6 +267,8 @@ type Result struct {
 	TokenUsage *TokenUsage
 	// ModelUsage maps each canonical model touched during the run to its token usage.
 	ModelUsage map[string]TokenUsage
+	// RateLimitWindows contains rate-limit observations reported during the run.
+	RateLimitWindows map[string]quota.Window
 	// CostUSD is the total USD cost reported by the provider, if available.
 	CostUSD *float64
 	// ProviderReturnCode preserves the raw exit code of the provider subprocess before classification.
