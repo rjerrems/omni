@@ -43,6 +43,10 @@ var ReferencePricing = map[string]ModelPricing{
 	"agy/gemini-4-hydrogen-medium": {UncachedInputPer1M: 0.30, CachedInputPer1M: 0.03, OutputPer1M: 2.50},
 	"agy/gemini-4-hydrogen-high":   {UncachedInputPer1M: 0.30, CachedInputPer1M: 0.03, OutputPer1M: 2.50},
 	"agy/gemini-4-hydrogen-xhigh":  {UncachedInputPer1M: 0.30, CachedInputPer1M: 0.03, OutputPer1M: 2.50},
+	"agy/gemini-helium-low":        {UncachedInputPer1M: 1.50, CachedInputPer1M: 0.075, OutputPer1M: 7.50},
+	"agy/gemini-helium-medium":     {UncachedInputPer1M: 1.50, CachedInputPer1M: 0.075, OutputPer1M: 7.50},
+	"agy/gemini-helium-high":       {UncachedInputPer1M: 1.50, CachedInputPer1M: 0.075, OutputPer1M: 7.50},
+	"agy/gemini-helium-xhigh":      {UncachedInputPer1M: 1.50, CachedInputPer1M: 0.075, OutputPer1M: 7.50},
 }
 
 // EstimateCostUSD estimates equivalent spend from already-uncached input,

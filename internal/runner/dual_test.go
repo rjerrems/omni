@@ -480,16 +480,18 @@ func TestDualRejectsAGY(t *testing.T) {
 		wantError string
 	}{
 		{name: "agy default balanced", req: Request{Provider: "agy"}, wantError: "is not allowed for dual role: only gemini-4-neon-* models are allowed"},
-		{name: "hydrogen-high alias", req: Request{Model: "hydrogen-high"}, wantError: "is not allowed for dual role: only gemini-4-neon-* models are allowed"},
-		{name: "hydrogen-high canonical", req: Request{Model: "gemini-4-hydrogen-high"}, wantError: "is not allowed for dual role: only gemini-4-neon-* models are allowed"},
+		{name: "helium-high alias", req: Request{Model: "helium-high"}, wantError: "is not allowed for dual role: only gemini-4-neon-* models are allowed"},
+		{name: "helium-high canonical", req: Request{Model: "gemini-helium-high"}, wantError: "is not allowed for dual role: only gemini-4-neon-* models are allowed"},
+		{name: "hydrogen alias", req: Request{Model: "hydrogen"}, wantError: "unsupported agy model"},
+		{name: "hydrogen canonical", req: Request{Model: "gemini-4-hydrogen-high"}, wantError: "unsupported agy model"},
 		{name: "carbon alias", req: Request{Model: "carbon"}, wantError: "unsupported agy model"},
 		{name: "carbon canonical", req: Request{Model: "gemini-4-carbon-high"}, wantError: "unsupported agy model"},
 		{name: "flash alias", req: Request{Model: "flash-high"}, wantError: "unsupported agy model"},
 		{name: "flash canonical", req: Request{Model: "gemini-3.8-flash-high"}, wantError: "unsupported agy model"},
 		{name: "argon alias", req: Request{Model: "argon"}, wantError: "unsupported agy model"},
 		{name: "argon canonical", req: Request{Model: "gemini-4-argon-high"}, wantError: "unsupported agy model"},
-		{name: "codex hydrogen mismatch", req: Request{Provider: "codex", Model: "hydrogen"}, wantError: "unsupported codex model"},
-		{name: "excluded agy with hydrogen-high", req: Request{Model: "hydrogen-high", Exclude: []string{"agy"}}, wantError: "is not allowed for dual role: only gemini-4-neon-* models are allowed"},
+		{name: "codex helium mismatch", req: Request{Provider: "codex", Model: "helium"}, wantError: "unsupported codex model"},
+		{name: "excluded agy with helium-high", req: Request{Model: "helium-high", Exclude: []string{"agy"}}, wantError: "is not allowed for dual role: only gemini-4-neon-* models are allowed"},
 		{name: "excluded agy with argon", req: Request{Model: "gemini-4-argon-high", Exclude: []string{"agy"}}, wantError: "unsupported agy model"},
 		{name: "excluded agy with agy balanced", req: Request{Provider: "agy", Exclude: []string{"agy"}}, wantError: "is not allowed for dual role: only gemini-4-neon-* models are allowed"},
 	}

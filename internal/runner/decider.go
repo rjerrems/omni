@@ -24,7 +24,7 @@ import (
 )
 
 var liteModels = map[string]string{
-	"codex": "gpt-6-luna", "claude": "claude-haiku-5-5", "agy": "gemini-4-hydrogen-low",
+	"codex": "gpt-6-luna", "claude": "claude-haiku-5-5", "agy": "gemini-helium-low",
 	"vertex": decision2.DefaultModel,
 }
 

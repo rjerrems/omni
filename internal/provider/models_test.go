@@ -74,17 +74,17 @@ func TestLoadModelConfigFile(t *testing.T) {
 		t.Errorf("expected fast.agy gemini-4-hydrogen-low, got %s", loaded.Tiers["fast"]["agy"])
 	}
 	// Default balanced agy should still exist from merge
-	if loaded.Tiers["balanced"]["agy"] != "gemini-4-hydrogen-medium" {
-		t.Errorf("expected balanced.agy gemini-4-hydrogen-medium, got %s", loaded.Tiers["balanced"]["agy"])
+	if loaded.Tiers["balanced"]["agy"] != "gemini-helium-medium" {
+		t.Errorf("expected balanced.agy gemini-helium-medium, got %s", loaded.Tiers["balanced"]["agy"])
 	}
 
 	// Verify custom alias
 	if loaded.ProviderModels["agy"].Aliases["custom-hydrogen"] != "gemini-4-hydrogen-low" {
 		t.Errorf("expected custom-hydrogen alias, got %v", loaded.ProviderModels["agy"].Aliases["custom-hydrogen"])
 	}
-	// Default hydrogen alias should still exist
-	if loaded.ProviderModels["agy"].Aliases["hydrogen"] != "gemini-4-hydrogen-low" {
-		t.Errorf("expected default hydrogen alias preserved, got %v", loaded.ProviderModels["agy"].Aliases["hydrogen"])
+	// Default helium alias should still exist
+	if loaded.ProviderModels["agy"].Aliases["helium"] != "gemini-helium-low" {
+		t.Errorf("expected default helium alias preserved, got %v", loaded.ProviderModels["agy"].Aliases["helium"])
 	}
 
 	// Verify roles enabling agy
@@ -290,15 +290,15 @@ func TestRoleAllowsModel(t *testing.T) {
 		want     bool
 	}{
 		// Runner role allows any model for valid providers
-		{"runner allows hydrogen", "runner", "agy", "gemini-4-hydrogen-low", true},
+		{"runner allows helium", "runner", "agy", "gemini-helium-low", true},
 		{"runner allows neon", "runner", "agy", "gemini-4-neon-high", true},
-		{"empty role allows hydrogen", "", "agy", "gemini-4-hydrogen-low", true},
+		{"empty role allows helium", "", "agy", "gemini-helium-low", true},
 		{"empty role allows neon", "", "agy", "gemini-4-neon-high", true},
 
-		// Builder role allows both hydrogen and neon
-		{"builder allows hydrogen-low", "builder", "agy", "gemini-4-hydrogen-low", true},
-		{"builder allows hydrogen-high", "builder", "agy", "gemini-4-hydrogen-high", true},
-		{"builder allows hydrogen-xhigh", "builder", "agy", "gemini-4-hydrogen-xhigh", true},
+		// Builder role allows both helium and neon
+		{"builder allows helium-low", "builder", "agy", "gemini-helium-low", true},
+		{"builder allows helium-high", "builder", "agy", "gemini-helium-high", true},
+		{"builder allows helium-xhigh", "builder", "agy", "gemini-helium-xhigh", true},
 		{"builder allows neon-high", "builder", "agy", "gemini-4-neon-high", true},
 		{"builder allows neon-low", "builder", "agy", "gemini-4-neon-low", true},
 		{"builder allows neon-xhigh", "builder", "agy", "gemini-4-neon-xhigh", true},
@@ -308,28 +308,29 @@ func TestRoleAllowsModel(t *testing.T) {
 		{"critic allows neon-low", "critic", "agy", "gemini-4-neon-low", true},
 		{"critic allows neon-xhigh", "critic", "agy", "gemini-4-neon-xhigh", true},
 		{"critic rejects carbon-high", "critic", "agy", "gemini-4-carbon-high", false},
+		{"critic rejects helium-low", "critic", "agy", "gemini-helium-low", false},
+		{"critic rejects helium-high", "critic", "agy", "gemini-helium-high", false},
+		{"critic rejects helium-xhigh", "critic", "agy", "gemini-helium-xhigh", false},
 		{"critic rejects hydrogen-low", "critic", "agy", "gemini-4-hydrogen-low", false},
-		{"critic rejects hydrogen-high", "critic", "agy", "gemini-4-hydrogen-high", false},
-		{"critic rejects hydrogen-xhigh", "critic", "agy", "gemini-4-hydrogen-xhigh", false},
 		{"critic rejects argon", "critic", "agy", "gemini-4-argon-high", false},
 
 		// Review role and reviewer alias restrict to gemini-4-neon-
 		{"review allows neon-high", "review", "agy", "gemini-4-neon-high", true},
 		{"review rejects carbon-high", "review", "agy", "gemini-4-carbon-high", false},
-		{"review rejects hydrogen-low", "review", "agy", "gemini-4-hydrogen-low", false},
+		{"review rejects helium-low", "review", "agy", "gemini-helium-low", false},
 		{"reviewer alias allows neon-high", "reviewer", "agy", "gemini-4-neon-high", true},
-		{"reviewer alias rejects hydrogen-low", "reviewer", "agy", "gemini-4-hydrogen-low", false},
-		{"reviewer alias rejects hydrogen-high", "reviewer", "agy", "gemini-4-hydrogen-high", false},
-		{"reviewer alias rejects hydrogen-xhigh", "reviewer", "agy", "gemini-4-hydrogen-xhigh", false},
+		{"reviewer alias rejects helium-low", "reviewer", "agy", "gemini-helium-low", false},
+		{"reviewer alias rejects helium-high", "reviewer", "agy", "gemini-helium-high", false},
+		{"reviewer alias rejects helium-xhigh", "reviewer", "agy", "gemini-helium-xhigh", false},
 
 		// Dual role and synthesis alias restrict to gemini-4-neon-
 		{"dual allows neon-high", "dual", "agy", "gemini-4-neon-high", true},
 		{"dual rejects carbon-high", "dual", "agy", "gemini-4-carbon-high", false},
-		{"dual rejects hydrogen-low", "dual", "agy", "gemini-4-hydrogen-low", false},
+		{"dual rejects helium-low", "dual", "agy", "gemini-helium-low", false},
 		{"synthesis alias allows neon-high", "synthesis", "agy", "gemini-4-neon-high", true},
-		{"synthesis alias rejects hydrogen-low", "synthesis", "agy", "gemini-4-hydrogen-low", false},
-		{"synthesis alias rejects hydrogen-high", "synthesis", "agy", "gemini-4-hydrogen-high", false},
-		{"synthesis alias rejects hydrogen-xhigh", "synthesis", "agy", "gemini-4-hydrogen-xhigh", false},
+		{"synthesis alias rejects helium-low", "synthesis", "agy", "gemini-helium-low", false},
+		{"synthesis alias rejects helium-high", "synthesis", "agy", "gemini-helium-high", false},
+		{"synthesis alias rejects helium-xhigh", "synthesis", "agy", "gemini-helium-xhigh", false},
 
 		// Claude and codex have no role-scoped prefixes so any model allowed for provider is allowed
 		{"claude builder sonnet", "builder", "claude", "claude-sonnet-5-5", true},
@@ -889,7 +890,7 @@ printf '%s' "$model" > ` + modelFile + "\n"
 			name:     "agy injected rejects active model",
 			provider: "agy",
 			cfg:      &custom,
-			req:      Request{Prompt: "hi", Model: "gemini-4-hydrogen-low"},
+			req:      Request{Prompt: "hi", Model: "gemini-helium-low"},
 			wantErr:  true,
 		},
 		{
@@ -1088,17 +1089,17 @@ func TestDefaultTierEffort(t *testing.T) {
 		canonicalModel string
 		want           string
 	}{
-		{"fast tier", "fast", "gemini-4-hydrogen-low", "low"},
+		{"fast tier", "fast", "gemini-helium-low", "low"},
 		{"fast tier overrides high suffix", "fast", "claude-opus-5-5", "low"},
 		{"deep tier", "deep", "gemini-4-neon-high", "high"},
-		{"deep tier overrides low suffix", "deep", "gemini-4-hydrogen-low", "high"},
+		{"deep tier overrides low suffix", "deep", "gemini-helium-low", "high"},
 		{"balanced default", "balanced", "claude-sonnet-5-5", "medium"},
 		{"empty tier default", "", "gpt-6.1-sol", "medium"},
 		{"auto tier default", "auto", "gpt-6.1-sol", "medium"},
-		{"balanced explicit low", "balanced", "gemini-4-hydrogen-low", "low"},
-		{"balanced explicit medium", "balanced", "gemini-4-hydrogen-medium", "medium"},
-		{"balanced explicit high", "balanced", "gemini-4-hydrogen-high", "high"},
-		{"balanced explicit xhigh", "balanced", "gemini-4-hydrogen-xhigh", "xhigh"},
+		{"balanced explicit low", "balanced", "gemini-helium-low", "low"},
+		{"balanced explicit medium", "balanced", "gemini-helium-medium", "medium"},
+		{"balanced explicit high", "balanced", "gemini-helium-high", "high"},
+		{"balanced explicit xhigh", "balanced", "gemini-helium-xhigh", "xhigh"},
 		{"opus default high", "balanced", "claude-opus-5-5", "high"},
 		{"astra default high", "balanced", "gpt-6-astra", "high"},
 		{"neon default high", "balanced", "gemini-4-neon", "high"},
@@ -1615,7 +1616,7 @@ func TestRoleTierEffort(t *testing.T) {
 	cfg := DefaultModelConfig()
 	agy := cfg.ProviderModels["agy"]
 	agy.RoleTiers = map[string]map[string]string{
-		"builder": {"deep": "gemini-4-neon-medium", "fast": "gemini-4-hydrogen-low"},
+		"builder": {"deep": "gemini-4-neon-medium", "fast": "gemini-helium-low"},
 		"review":  {"balanced": "gemini-4-neon-medium"},
 		"dual":    {"deep": "gemini-4-neon-xhigh"},
 	}
@@ -1634,8 +1635,8 @@ func TestRoleTierEffort(t *testing.T) {
 		{"dual deep xhigh", &cfg, "dual", "deep", "agy", "", "gemini-4-neon-xhigh", "xhigh"},
 		{"builder deep medium", &cfg, "builder", "deep", "agy", "", "gemini-4-neon-medium", "medium"},
 		{"review balanced medium", &cfg, "review", "balanced", "agy", "", "gemini-4-neon-medium", "medium"},
-		{"builder fast low", &cfg, "builder", "fast", "agy", "", "gemini-4-hydrogen-low", "low"},
-		{"explicit rawModel falls back to DefaultTierEffort", &cfg, "builder", "deep", "agy", "hydrogen", "gemini-4-hydrogen-high", "high"},
+		{"builder fast low", &cfg, "builder", "fast", "agy", "", "gemini-helium-low", "low"},
+		{"explicit rawModel falls back to DefaultTierEffort", &cfg, "builder", "deep", "agy", "helium", "gemini-helium-high", "high"},
 		{"non-role-tier provider falls back to DefaultTierEffort", &cfg, "builder", "deep", "codex", "", "gpt-6.3-astra", "high"},
 		{"nil cfg falls back to DefaultTierEffort", nil, "builder", "deep", "agy", "", "gemini-4-neon-medium", "high"},
 	}

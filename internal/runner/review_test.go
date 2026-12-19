@@ -357,6 +357,7 @@ func TestReviewAuthorModelExclusion(t *testing.T) {
 		{"gemini-4-argon-high", "agy"}, {"gemini-3.8-flash-high", "agy"},
 		{"gemini-4-carbon-high", "agy"}, {"carbon", "agy"},
 		{"gemini-4-neon-high", "agy"}, {"neon", "agy"},
+		{"gemini-helium-low", "agy"}, {"helium", "agy"},
 		{"gemini-4-hydrogen-low", "agy"}, {"hydrogen", "agy"},
 		{"argon", "agy"}, {"flash", "agy"},
 	} {
@@ -467,16 +468,18 @@ func TestReviewRejectsAGY(t *testing.T) {
 		wantError string
 	}{
 		{name: "agy default balanced", req: Request{Provider: "agy"}, wantError: "is not allowed for review role: only gemini-4-neon-* models are allowed"},
-		{name: "hydrogen-high alias", req: Request{Model: "hydrogen-high"}, wantError: "is not allowed for review role: only gemini-4-neon-* models are allowed"},
-		{name: "hydrogen-high canonical", req: Request{Model: "gemini-4-hydrogen-high"}, wantError: "is not allowed for review role: only gemini-4-neon-* models are allowed"},
+		{name: "helium-high alias", req: Request{Model: "helium-high"}, wantError: "is not allowed for review role: only gemini-4-neon-* models are allowed"},
+		{name: "helium-high canonical", req: Request{Model: "gemini-helium-high"}, wantError: "is not allowed for review role: only gemini-4-neon-* models are allowed"},
+		{name: "hydrogen alias", req: Request{Model: "hydrogen"}, wantError: "unsupported agy model"},
+		{name: "hydrogen canonical", req: Request{Model: "gemini-4-hydrogen-high"}, wantError: "unsupported agy model"},
 		{name: "carbon alias", req: Request{Model: "carbon"}, wantError: "unsupported agy model"},
 		{name: "carbon canonical", req: Request{Model: "gemini-4-carbon-high"}, wantError: "unsupported agy model"},
 		{name: "flash alias", req: Request{Model: "flash-high"}, wantError: "unsupported agy model"},
 		{name: "flash canonical", req: Request{Model: "gemini-3.8-flash-high"}, wantError: "unsupported agy model"},
 		{name: "argon alias", req: Request{Model: "argon"}, wantError: "unsupported agy model"},
 		{name: "argon canonical", req: Request{Model: "gemini-4-argon-high"}, wantError: "unsupported agy model"},
-		{name: "claude hydrogen mismatch", req: Request{Provider: "claude", Model: "hydrogen"}, wantError: "unsupported claude model"},
-		{name: "excluded author agy with hydrogen-high", req: Request{Model: "hydrogen-high"}, author: "agy", wantError: "is not allowed for review role: only gemini-4-neon-* models are allowed"},
+		{name: "claude helium mismatch", req: Request{Provider: "claude", Model: "helium"}, wantError: "unsupported claude model"},
+		{name: "excluded author agy with helium-high", req: Request{Model: "helium-high"}, author: "agy", wantError: "is not allowed for review role: only gemini-4-neon-* models are allowed"},
 		{name: "excluded author agy with argon", req: Request{Model: "gemini-4-argon-high"}, author: "agy", wantError: "unsupported agy model"},
 		{name: "excluded author agy with agy balanced", req: Request{Provider: "agy"}, author: "agy", wantError: "is not allowed for review role: only gemini-4-neon-* models are allowed"},
 	}
@@ -503,7 +506,7 @@ func TestReviewRejectsAGY(t *testing.T) {
 }
 
 func TestReviewNeverFallsBackToAGY(t *testing.T) {
-	for _, author := range []string{"", "claude", "codex", "argon", "carbon", "neon", "flash", "hydrogen", "gemini-4-hydrogen-low", "gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-argon-high"} {
+	for _, author := range []string{"", "claude", "codex", "argon", "carbon", "neon", "flash", "helium", "hydrogen", "gemini-helium-low", "gemini-4-hydrogen-low", "gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-argon-high"} {
 		t.Run(author, func(t *testing.T) {
 			r := &Runner{Providers: map[string]Executor{}}
 			for _, family := range []string{"claude", "codex", "agy"} {

@@ -125,7 +125,7 @@ func TestWantsJSONFlagAware(t *testing.T) {
 	dir := t.TempDir()
 	quotaPath := filepath.Join(dir, "quota.json")
 	modelsPath := filepath.Join(dir, "models.json")
-	if err := os.WriteFile(modelsPath, []byte(`{"tiers":{"balanced":{"agy":"gemini-4-hydrogen-medium"}}}`), 0644); err != nil {
+	if err := os.WriteFile(modelsPath, []byte(`{"tiers":{"balanced":{"agy":"gemini-helium-medium"}}}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -169,8 +169,8 @@ func TestWantsJSONFlagAware(t *testing.T) {
 		if err := json.Unmarshal(stdout.Bytes(), &route); err != nil {
 			t.Fatalf("unmarshal route output: %v; stdout=%q", err, stdout.String())
 		}
-		if len(route.Candidates) == 0 || route.Candidates[0].Provider != "agy" || route.Candidates[0].Model != "gemini-4-hydrogen-medium" {
-			t.Fatalf("route.Candidates = %+v, want agy/gemini-4-hydrogen-medium", route.Candidates)
+		if len(route.Candidates) == 0 || route.Candidates[0].Provider != "agy" || route.Candidates[0].Model != "gemini-helium-medium" {
+			t.Fatalf("route.Candidates = %+v, want agy/gemini-helium-medium", route.Candidates)
 		}
 	})
 
@@ -208,7 +208,7 @@ func TestInvalidRoleCLIContractError(t *testing.T) {
 	dir := t.TempDir()
 	quotaPath := filepath.Join(dir, "quota.json")
 	modelsPath := filepath.Join(dir, "models.json")
-	if err := os.WriteFile(modelsPath, []byte(`{"tiers":{"balanced":{"claude":"claude-sonnet-5-5","codex":"gpt-5.4","agy":"gemini-4-hydrogen-medium"}}}`), 0o644); err != nil {
+	if err := os.WriteFile(modelsPath, []byte(`{"tiers":{"balanced":{"claude":"claude-sonnet-5-5","codex":"gpt-5.4","agy":"gemini-helium-medium"}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

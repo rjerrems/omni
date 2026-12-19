@@ -70,7 +70,7 @@ func TestExamplesModelConfigs(t *testing.T) {
 			wantDefaultModels: map[string]string{
 				"claude": "claude-sonnet-5-5",
 				"codex":  "gpt-6.2-sol",
-				"agy":    "gemini-4-hydrogen-medium",
+				"agy":    "gemini-helium-medium",
 			},
 			wantRoleCandidates: []string{"claude", "codex", "agy"},
 		},
