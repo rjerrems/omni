@@ -824,6 +824,105 @@ printf '%s' '`+tc.output+`'
 	}
 }
 
+func TestClaudeRateLimitWindows(t *testing.T) {
+	const (
+		init       = `{"type":"system","subtype":"init"}` + "\n"
+		result     = `{"type":"result","result":"done","modelUsage":{"claude-sonnet-5-5":{"inputTokens":1}}}`
+		unified    = `{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.6,"resetsAt":1792800000,"status":"allowed"},"seven_day":{"utilization":0,"resetsAt":1792900000}}}}` + "\n"
+		fallback   = `{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.6,"resetsAt":1792800000,"status":"allowed"}}` + "\n"
+		quotaError = `{"type":"result","is_error":true,"errors":["usage limit reached"]}`
+	)
+	fiveHour := quota.Window{Utilization: 0.6, ResetsAt: time.Unix(1792800000, 0).UTC(), Status: "allowed"}
+	sevenDay := quota.Window{ResetsAt: time.Unix(1792900000, 0).UTC()}
+	objectSchema, err := schema.Load(context.Background(), `{"type":"object"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		stdout       string
+		wantWindows  map[string]quota.Window
+		wantErrClass quota.ErrorClass
+		schema       *schema.Schema
+	}{
+		{
+			name:        "unified windows and last result",
+			stdout:      init + quotaError + "\n" + unified + result,
+			wantWindows: map[string]quota.Window{"five_hour": fiveHour, "seven_day": sevenDay},
+		},
+		{
+			name:   "later update wins and unified wins over fallback in the same event",
+			stdout: unified + `{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.2,"resetsAt":1792800000,"unifiedWindows":{"five_hour":{"utilization":0.9,"resetsAt":1792800010,"status":"warning"}}}}` + "\n" + result,
+			wantWindows: map[string]quota.Window{
+				"five_hour": {Utilization: 0.9, ResetsAt: time.Unix(1792800010, 0).UTC(), Status: "warning"},
+				"seven_day": sevenDay,
+			},
+		},
+		{
+			name:        "single window fallback",
+			stdout:      init + fallback + result,
+			wantWindows: map[string]quota.Window{"five_hour": fiveHour},
+		},
+		{
+			name:        "top-level fallback",
+			stdout:      `{"type":"rate_limit_event","rateLimitType":"five_hour","utilization":0.6,"resetsAt":1792800000,"status":"allowed"}` + "\n" + result,
+			wantWindows: map[string]quota.Window{"five_hour": fiveHour},
+		},
+		{
+			name: "invalid windows are skipped individually",
+			stdout: fallback + `{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{` +
+				`"five_hour":{"utilization":-0.1,"resetsAt":1792800000},` +
+				`"missing":{"resetsAt":1792800000},"overflow":{"utilization":1e999,"resetsAt":1792800000},` +
+				`"no_reset":{"utilization":0.5,"resetsAt":0},"seven_day":{"utilization":0,"resetsAt":1792900000}}}}` + "\n" + result,
+			wantWindows: map[string]quota.Window{"five_hour": fiveHour, "seven_day": sevenDay},
+		},
+		{
+			name: "blank window names are skipped",
+			stdout: `{"type":"rate_limit_event","rateLimitType":" ","utilization":0.5,"resetsAt":1792800000,` +
+				`"rate_limit_info":{"rateLimitType":"\t","utilization":0.5,"resetsAt":1792800000,"unifiedWindows":{` +
+				`"":{"utilization":0.5,"resetsAt":1792800000},"  ":{"utilization":0.5,"resetsAt":1792800000}}}}` + "\n" + result,
+		},
+		{
+			name:         "quota error retains observations",
+			stdout:       fallback + quotaError,
+			wantWindows:  map[string]quota.Window{"five_hour": fiveHour},
+			wantErrClass: quota.QuotaExhausted,
+		},
+		{
+			name:         "incomplete stream retains observations",
+			stdout:       init + fallback,
+			wantWindows:  map[string]quota.Window{"five_hour": fiveHour},
+			wantErrClass: quota.AdapterError,
+		},
+		{
+			name:         "schema validation failure retains observations",
+			stdout:       fallback + result,
+			wantWindows:  map[string]quota.Window{"five_hour": fiveHour},
+			wantErrClass: quota.AdapterError,
+			schema:       objectSchema,
+		},
+		{
+			name:   "legacy single-object JSON",
+			stdout: `{"result":"done","modelUsage":{"claude-sonnet-5-5":{"inputTokens":1}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := fakeCommand(t, "cat >/dev/null\ncat <<'STDOUT'\n"+tc.stdout+"\nSTDOUT\n")
+			got := (Claude{Command: command}).Execute(context.Background(), Request{Prompt: "test", Schema: tc.schema})
+			if tc.wantErrClass == "" {
+				if got.Error != nil || got.Response != "done" || got.TokensUsed != 1 {
+					t.Errorf("Execute() = %+v, want successful response with one input token", got)
+				}
+			} else if got.Error == nil || got.Error.Class != tc.wantErrClass {
+				t.Errorf("Execute() = %+v, want error class %s", got, tc.wantErrClass)
+			}
+			if !reflect.DeepEqual(got.RateLimitWindows, tc.wantWindows) {
+				t.Errorf("RateLimitWindows = %+v, want %+v", got.RateLimitWindows, tc.wantWindows)
+			}
+		})
+	}
+}
+
 func TestClaudeTokenAccounting(t *testing.T) {
 	for _, tc := range []struct {
 		name, usage string

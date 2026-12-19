@@ -74,36 +74,39 @@ type Request struct {
 	reserveProvider func(string) bool
 	// rejectDegraded fails over when an attempt changes nothing and returns an
 	// empty or canned-greeting response, as synthesis and builder runs must not.
-	rejectDegraded        bool
-	rawModel              *string
-	autoCriticEffort      bool
-	explicitEffort        bool
-	normalizedEffort      bool
-	ignoreAdapterCooldown bool
-	exploreRoll           *float64
-	ClassifyText          string            `json:"-"`
-	Exclude               []string          `json:"-"`
-	AuthorExclude         []string          `json:"-"`
-	GuardWorkspace        bool              `json:"-"`
-	Progress              func(Event) error `json:"-"`
-	MaxTokens             int               `json:"max_tokens,omitempty"`
-	PhaseTimeout          time.Duration     `json:"-"`
-	Prompt                string            `json:"prompt"`
-	Provider              string            `json:"provider,omitempty"`
-	Model                 string            `json:"model,omitempty"`
-	WebSearch             string            `json:"web_search,omitempty"`
-	Tier                  string            `json:"tier,omitempty"`
-	Effort                string            `json:"effort,omitempty"`
-	Speed                 string            `json:"speed,omitempty"`
-	Sandbox               string            `json:"sandbox,omitempty"`
-	Dir                   string            `json:"dir,omitempty"`
-	NoFallback            bool              `json:"no_fallback,omitempty"`
-	StrictSandbox         bool              `json:"strict_sandbox,omitempty"`
-	ContextFiles          []string          `json:"context_files,omitempty"`
-	GitDiff               bool              `json:"git_diff,omitempty"`
-	promptNonce           string
-	noFileTools           bool
-	Schema                *schema.Schema `json:"-"`
+	rejectDegraded             bool
+	rawModel                   *string
+	autoBuilderEffort          bool
+	autoCriticEffort           bool
+	explicitEffort             bool
+	normalizedEffort           bool
+	ignoreAdapterCooldown      bool
+	internalProviderPreference bool
+	exploreRoll                *float64
+	ClassifyText               string `json:"-"`
+	classifiedTask             *router.Task
+	Exclude                    []string          `json:"-"`
+	AuthorExclude              []string          `json:"-"`
+	GuardWorkspace             bool              `json:"-"`
+	Progress                   func(Event) error `json:"-"`
+	MaxTokens                  int               `json:"max_tokens,omitempty"`
+	PhaseTimeout               time.Duration     `json:"-"`
+	Prompt                     string            `json:"prompt"`
+	Provider                   string            `json:"provider,omitempty"`
+	Model                      string            `json:"model,omitempty"`
+	WebSearch                  string            `json:"web_search,omitempty"`
+	Tier                       string            `json:"tier,omitempty"`
+	Effort                     string            `json:"effort,omitempty"`
+	Speed                      string            `json:"speed,omitempty"`
+	Sandbox                    string            `json:"sandbox,omitempty"`
+	Dir                        string            `json:"dir,omitempty"`
+	NoFallback                 bool              `json:"no_fallback,omitempty"`
+	StrictSandbox              bool              `json:"strict_sandbox,omitempty"`
+	ContextFiles               []string          `json:"context_files,omitempty"`
+	GitDiff                    bool              `json:"git_diff,omitempty"`
+	promptNonce                string
+	noFileTools                bool
+	Schema                     *schema.Schema `json:"-"`
 	// Workflow metadata labels ledger events; it is never part of the wire format.
 	WorkflowID string `json:"-"`
 	Subcommand string `json:"-"`
@@ -180,6 +183,7 @@ type Response struct {
 	Warnings         []string  `json:"warnings,omitempty"`
 
 	orchestrationStopped bool
+	workspaceDirty       bool
 }
 
 func failure(req Request, code int, err error) Response {

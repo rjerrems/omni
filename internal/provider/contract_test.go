@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rjerrems/omni/internal/proc"
 	"github.com/rjerrems/omni/internal/quota"
@@ -160,14 +161,17 @@ func TestClaudeAdapterContract(t *testing.T) {
 	})
 
 	t.Run("Claude.Execute end-to-end contract", func(t *testing.T) {
+		sevenDayReset := time.Unix(1792900000, 0).UTC()
 		for _, tc := range []struct {
-			name          string
-			spec          contractCLISpec
-			model         string
-			wantErrClass  quota.ErrorClass
-			wantSessionID string
-			wantTokens    int
-			wantCost      float64
+			name           string
+			spec           contractCLISpec
+			model          string
+			wantErrClass   quota.ErrorClass
+			wantSessionID  string
+			wantTokens     int
+			wantCost       float64
+			wantWindows    map[string]quota.Window
+			wantStructured map[string]any
 		}{
 			{
 				name:          "success envelope with dated claude-* modelUsage",
@@ -178,11 +182,36 @@ func TestClaudeAdapterContract(t *testing.T) {
 				wantCost:      0.0185,
 			},
 			{
+				name:          "stream-json success with structured output",
+				spec:          contractCLISpec{stdoutFixture: "claude_stream_success.jsonl"},
+				model:         "claude-sonnet-4-6",
+				wantSessionID: "sess-claude-stream-003",
+				wantTokens:    2750,
+				wantCost:      0.0185,
+				wantWindows: map[string]quota.Window{
+					"five_hour": {Utilization: 0.6, ResetsAt: time.Unix(1792800000, 0).UTC(), Status: "allowed"},
+					"seven_day": {Utilization: 0.82, ResetsAt: sevenDayReset, Status: "allowed_warning"},
+				},
+				wantStructured: map[string]any{"summary": "All checks passed."},
+			},
+			{
 				name:          "quota error envelope",
 				spec:          contractCLISpec{stdoutFixture: "claude_envelope_quota.json", exitCode: 1},
 				model:         "sonnet",
 				wantErrClass:  quota.QuotaExhausted,
 				wantSessionID: "sess-claude-quota-002",
+			},
+			{
+				name:          "stream-json quota error retains usage and windows",
+				spec:          contractCLISpec{stdoutFixture: "claude_stream_quota.jsonl", exitCode: 1},
+				model:         "claude-sonnet-4-6",
+				wantErrClass:  quota.QuotaExhausted,
+				wantSessionID: "sess-claude-stream-004",
+				wantTokens:    200,
+				wantCost:      0.002,
+				wantWindows: map[string]quota.Window{
+					"seven_day": {Utilization: 1, ResetsAt: sevenDayReset, Status: "rejected"},
+				},
 			},
 			{
 				name:         "auth error stderr",
@@ -198,19 +227,17 @@ func TestClaudeAdapterContract(t *testing.T) {
 					Model:  tc.model,
 				})
 				args := readLinesFile(t, filepath.Join(dir, "args.txt"))
-				if !slices.Contains(args, "-p") || !argsContainSeq(args, "--output-format", "json") {
-					t.Errorf("claude args = %v; want -p and --output-format json", args)
+				if !slices.Contains(args, "-p") || !argsContainSeq(args, "--output-format", "stream-json") || !slices.Contains(args, "--verbose") {
+					t.Errorf("claude args = %v; want -p, --output-format stream-json, and --verbose", args)
+				}
+				if len(args) < 7 || args[3] != "--model" || args[5] != "--disable-slash-commands" || args[6] != "--setting-sources" {
+					t.Errorf("claude args = %v; want --model, its value, --disable-slash-commands, and --setting-sources at positions 4–7", args)
 				}
 				if tc.wantErrClass != "" {
 					if res.Error == nil || res.Error.Class != tc.wantErrClass {
 						t.Fatalf("Execute() error = %v, want class %s", res.Error, tc.wantErrClass)
 					}
-					if tc.wantSessionID != "" && res.SessionID != tc.wantSessionID {
-						t.Errorf("SessionID = %q, want %q", res.SessionID, tc.wantSessionID)
-					}
-					return
-				}
-				if res.Error != nil || res.ReturnCode != 0 {
+				} else if res.Error != nil || res.ReturnCode != 0 {
 					t.Fatalf("Execute() = %+v, want success", res)
 				}
 				if res.SessionID != tc.wantSessionID {
@@ -219,8 +246,17 @@ func TestClaudeAdapterContract(t *testing.T) {
 				if res.TokensUsed != tc.wantTokens {
 					t.Errorf("TokensUsed = %d, want %d", res.TokensUsed, tc.wantTokens)
 				}
-				if res.CostUSD == nil || *res.CostUSD != tc.wantCost {
+				if tc.wantCost != 0 && (res.CostUSD == nil || *res.CostUSD != tc.wantCost) {
 					t.Errorf("CostUSD = %v, want %v", res.CostUSD, tc.wantCost)
+				}
+				if !reflect.DeepEqual(res.RateLimitWindows, tc.wantWindows) {
+					t.Errorf("RateLimitWindows = %+v, want %+v", res.RateLimitWindows, tc.wantWindows)
+				}
+				if tc.wantStructured != nil && !reflect.DeepEqual(res.StructuredOutput, tc.wantStructured) {
+					t.Errorf("StructuredOutput = %+v, want %+v", res.StructuredOutput, tc.wantStructured)
+				}
+				if tc.wantErrClass != "" {
+					return
 				}
 				if _, ok := res.ModelUsage["claude-sonnet-4-6-20250514"]; !ok {
 					t.Errorf("ModelUsage = %+v, want claude-sonnet-4-6-20250514", res.ModelUsage)

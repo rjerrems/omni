@@ -11,9 +11,9 @@ Authoritative source reference for `omni`: model configuration, default provider
 - **OpenAI Codex (`codex`)**: built-in default `gpt-6.2-sol`, aliases `astra`/`sol`/`terra`/`luna`, and `allowed_prefixes: ["gpt-", "o3", "o4"]`. When `--speed` is omitted, Codex defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.3-astra` (`--speed standard` sends `service_tier="default"`; `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `ultrafast`).
 - **Antigravity Gemini (`agy`)**: built-in default `gemini-4-hydrogen-medium`, aliases `hydrogen*`/`neon*`, and `allowed_prefixes: ["gemini-4-hydrogen-", "gemini-4-neon-"]`.
 
-Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_tiers`, `role_fallback_providers`, `decision_model`, and role allowlists live in `<StateDir>/models.json` (default `<UserConfigDir>/omni/models.json`, or `~/.gemini/config/agent-runner/models.json` if that legacy directory exists; overridable via `--models-file`, `OMNI_MODELS_FILE`, `AGENT_RUNNER_MODELS_FILE`, or resolved sibling to `--quota-file`).
+Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_tiers`, `role_fallback_providers`, `role_min_remaining_quota`, `decision_model`, and role allowlists live in `<StateDir>/models.json` (default `<UserConfigDir>/omni/models.json`, or `~/.gemini/config/agent-runner/models.json` if that legacy directory exists; overridable via `--models-file`, `OMNI_MODELS_FILE`, `AGENT_RUNNER_MODELS_FILE`, or resolved sibling to `--quota-file`).
 - `omni models status`: inspect active live configuration (authoritative over built-in defaults).
-- Plain `omni models sync` validates `models.json` and writes only overrides differing from built-in defaults (`{}` if none), so future default updates take effect. `omni models sync --force` resets `providers`, `roles`, `tiers`, and `provider_models` to built-in defaults, preserving `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_fallback_providers`, and `decision_model`. Both forms write atomically under `Flock` and print the effective config.
+- Plain `omni models sync` validates `models.json` and writes only overrides differing from built-in defaults (`{}` if none), so future default updates take effect. `omni models sync --force` resets `providers`, `roles`, `tiers`, and `provider_models` to built-in defaults, preserving `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_fallback_providers`, `role_min_remaining_quota`, and `decision_model`. Both forms write atomically under `Flock` and print the effective config.
 - `omni status`: always-JSON output showing active quota state, configured/disabled providers, `clis` binary probes (`available`, `disabled`, `path`, `version`, `hint`), tiers, resolved `models_file`, `experiments_file`, and active `experiment` progress.
 
 ---
@@ -54,10 +54,10 @@ Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preferen
   - **`refine` auto-tier capping**: `--tier auto` caps at `balanced` (`simple`→`fast`, `medium`/`complex`→`balanced`).
 
 ### Effort Precedence & `refine` Escalation Ladder
-- **Non-`refine` (`DefaultTierEffort`)** when `--effort` omitted: checks tier before model-name defaults (`fast`→`low`, `balanced`→`medium`, `deep`→`high`).
-- **`refine` Builder**: `balanced` starts at `medium` on R0 `build`, R0 `self_repair`, and R1 `remediate` (`fast` starts at `low`), escalating to `high` on R2+ `remediate` and remediation `self_repair` (`deep` starts at `high`).
+- **Non-`refine` (`RoleTierEffort` / `DefaultTierEffort`)** when `--effort` omitted: when an unpinned model comes from `role_tiers` with an explicit thinking-level suffix (`-low`, `-medium`, `-high`, `-xhigh`), that suffix takes precedence over generic tier defaults (`fast`→`low`, `balanced`→`medium`, `deep`→`high`).
+- **`refine` Builder**: `balanced` starts at `medium` on R0 `build`, R0 `self_repair`, and R1 `remediate` (`fast` starts at `low`, `deep` starts at `high`, or the configured `role_tiers.builder` suffix when present), escalating to at least `high` on R2+ `remediate` and remediation `self_repair` without lowering a stronger configured suffix.
 - **`-e X` pins BOTH Builder and Critic** (disabling escalation and effort experiments); prefer `--builder-effort` / `--critic-effort`.
-- **`refine` Critic**: `--critic-tier` defaults to `auto` (`balanced`, or `deep` under `pair-routing-ab` when Claude is ineligible).
+- **`refine` Critic**: `--critic-tier` defaults to `auto` (`balanced`, or `deep` for non-simple high-risk tasks when Vertex decisions are enabled and critic tier/model are unpinned, or under `pair-routing-ab` when Claude is ineligible).
 
 ---
 
@@ -78,16 +78,17 @@ Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preferen
 - **`-t` / `--timeout`** (`30m` default, `0` disables): outer deadline covering lock waits, stdin read, failover, verification, and all rounds.
 - **`--phase-timeout`** (`10m0s` on `refine`, `5m0s` on `research`, `0` elsewhere): per-attempt timeout; in `refine`, bounds the entire ordered `--verify` command sequence.
 
-### Optional Lite CLI Decider
+### Optional Decision Model (CLI & Vertex Decision 2)
 
-The decider is off by default. In `models.json`, set `decision_model.enabled` to `true` and optionally set `providers` (ordered), `models` (provider-to-model map), and `timeout_seconds` (defaults to 15 seconds per attempt when omitted or zero). The default order is `codex/gpt-6-luna` → `claude/claude-haiku-5-5`. AGY can be selected explicitly and defaults to `gemini-4-hydrogen-low`. Model aliases resolve through the active `models.json`.
+The decider is off by default. In `models.json`, set `decision_model.enabled` to `true` and optionally set `providers` (ordered), `models` (provider-to-model map), `vertex_project`, and `timeout_seconds` (defaults to 15s for CLI deciders and 3s for Vertex when omitted or zero; positive values apply to both). The default order is `codex/gpt-6-luna` → `claude/claude-haiku-5-5`. `"vertex"` (default `gemini-decision-2`, resolving project via `decision_model.vertex_project` -> `VERTEX_DECISION_PROJECT` -> `GOOGLE_CLOUD_PROJECT` -> `GCLOUD_PROJECT` and failing open if unset) and `"agy"` (default `gemini-4-hydrogen-low`) can be included explicitly. Model aliases resolve through the active `models.json`.
 
 `OMNI_DECISION_MODEL` takes precedence. A blank value defers to `decision_model`. Values `1`, `true`, `on`, and `auto` enable it with the configured or default settings. Values `0`, `false`, `off`, and `none` disable it. `<provider>` pins that provider's built-in lite model, and `<provider>/<model>` pins the specified model. Invalid override syntax disables the decider and adds `decision model ignored: invalid OMNI_DECISION_MODEL`.
 
 - `review --dual` uses semantic deduplication when both reviewers return findings. Matches must be one-to-one and in the same file.
 - `refine` checks for stalls on `round > 0` when actionable findings remain and another remediation round is available. It compares prior findings, current findings, and the caller's `--verify` commands. A confirmed stall with a reason stops early with exit `4`, `max_rounds`, `Error: remediation stalled: ...`, and warning `decision model stopped stalled remediation: ...`.
-- Providers must be configured, enabled, eligible, and outside cooldown. If the decider cannot obtain a usable result, it fails open to deterministic Go behavior (normal finding merge or remediation), with a `decision model fallback: ...` warning. It skips calls when the context is already cancelled or the token budget is exhausted.
-- Reported decider tokens count toward `--max-tokens`, including failed attempts. A decider call can exceed the remaining budget. An overrun exits `4` with `max_tokens`.
+- When `"vertex"` is enabled, semantic hooks also run fail-open for task/risk classification (escalating unpinned non-simple `refine` critics to `deep` at `risk_tier == "high"` confidence ≥ 0.85), diff policy signals, finding calibration, degraded-output detection (excluding `refine` `self_repair`), and `research` audit materiality.
+- Providers must be configured, enabled, eligible, and outside cooldown. If the decider cannot obtain a usable result, it fails open to deterministic Go behavior (normal finding merge or remediation), with a `decision model fallback: ...` warning on CLI/stall/merge fallbacks. It skips calls when the context is already cancelled or the token budget is exhausted.
+- Reported decider tokens count toward `--max-tokens`, including failed/invalid attempts, and every executed decision call emits a privacy-safe `decision_evaluated` telemetry event surfaced under `Decisions` in `omni telemetry report`. A decider call can exceed the remaining budget; an overrun exits `4` with `max_tokens`.
 
 ---
 
@@ -105,6 +106,12 @@ Inspect with `omni quota status`. Never run `omni quota reset` to bypass real ra
 | `contract_error` | None | None | Invalid user args/schema; never triggers cooldown |
 
 Parsed provider reset timestamps override defaults up to a **24h cap**.
+
+### Role Quota Reserves
+
+Set `role_min_remaining_quota` in `models.json` by role, provider, and window. Each minimum remaining fraction must be in `(0, 1]`, for example `{"builder": {"claude": {"seven_day": 0.20}}}`.
+
+`omni` stores reported rate-limit windows under `windows` in `quota.json`, including observations from Claude `stream-json` `rate_limit_event` frames. `omni status` and `omni quota status` show unexpired windows. During unpinned routing for a configured role, a provider is excluded with reason `quota_reserve` if an active window's remaining fraction (`1 - utilization`) is below the threshold. That window's reserve stops excluding the provider at `resets_at`. Explicit provider/model pins and unconfigured roles are unaffected.
 
 ---
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rjerrems/omni/internal/decision2"
 	"github.com/rjerrems/omni/internal/experiment"
 	"github.com/rjerrems/omni/internal/ledger"
 	"github.com/rjerrems/omni/internal/proc"
@@ -26,6 +27,11 @@ type Executor interface {
 	Execute(ctx context.Context, request provider.Request) provider.Result
 }
 
+// DecisionEvaluator is the native Vertex Decisions API contract consumed by Runner.
+type DecisionEvaluator interface {
+	Evaluate(ctx context.Context, request decision2.Request) (decision2.Response, error)
+}
+
 // Runner orchestrates routing, provider execution, workspace guards, and
 // telemetry emission.
 type Runner struct {
@@ -33,12 +39,16 @@ type Runner struct {
 	Store     *quota.Store
 	Config    *provider.ModelConfig
 	Ledger    *ledger.Emitter
+	// DecisionClient overrides the default Vertex Decisions API client.
+	DecisionClient DecisionEvaluator
 	// Telemetry receives workflow events; nil falls back to telemetry.Emit.
 	Telemetry *telemetry.Emitter
 	// ExperimentStore persists experiment enrollment and outcomes; nil disables durability.
 	ExperimentStore *experiment.Store
 	// researchRedirectResolver overrides grounding redirect resolution in tests; nil uses defaultGroundingRedirectResolver.
 	researchRedirectResolver func(ctx context.Context, rawURL string) (string, bool)
+	// cleanupTimeout overrides the default 30s post-attempt workspace inspect/restore window in tests.
+	cleanupTimeout time.Duration
 }
 
 // New constructs a Runner wired with the default provider CLI adapters and
@@ -118,13 +128,17 @@ type Route struct {
 }
 
 // Route normalizes req, reads quota state, and computes ranked candidates.
-func (r *Runner) Route(ctx context.Context, req Request) (route Route, err error) {
+func (r *Runner) Route(ctx context.Context, req Request) (Route, error) {
+	return r.route(ctx, req, nil)
+}
+
+func (r *Runner) route(ctx context.Context, req Request, usage *Response) (route Route, err error) {
 	req = allocateWorkflowIDs(req)
 	if req.routePurpose == "" {
 		req.routePurpose = "inspection"
 	}
 	start := time.Now()
-	route, objective, task, explain, hasDecision, err := r.routeWithExplain(ctx, req)
+	route, objective, task, explain, hasDecision, err := r.routeWithExplain(ctx, req, usage)
 	req = applyRouteSelection(req, route)
 	if !req.nestedExecution {
 		r.emitWorkflowStarted(req, "route")
@@ -142,13 +156,22 @@ func (r *Runner) Route(ctx context.Context, req Request) (route Route, err error
 	return route, err
 }
 
-func (r *Runner) routeWithExplain(ctx context.Context, req Request) (Route, string, router.Task, router.RouteExplain, bool, error) {
+func (r *Runner) routeWithExplain(ctx context.Context, req Request, usage *Response) (Route, string, router.Task, router.RouteExplain, bool, error) {
 	req, err := normalize(req)
 	if err != nil {
 		return Route{}, "", router.Task{}, router.RouteExplain{}, false, err
 	}
 	if err = ctx.Err(); err != nil {
 		return Route{}, "", router.Task{}, router.RouteExplain{}, false, context.Cause(ctx)
+	}
+	objective := taskObjective(req)
+	cfg := r.modelConfig()
+	task := router.ClassifyText(objective)
+	if req.classifiedTask != nil {
+		task = *req.classifiedTask
+	} else if usage != nil && req.Subcommand != "refine" && req.Subcommand != "research" {
+		// Refine classifies once in preflight. Research stages have fixed routing objectives.
+		task = r.classifySemantic(ctx, cfg, req, task, usage)
 	}
 	state := quota.State{}
 	if r.Store != nil {
@@ -157,37 +180,38 @@ func (r *Runner) routeWithExplain(ctx context.Context, req Request) (Route, stri
 			return Route{}, "", router.Task{}, router.RouteExplain{}, false, fmt.Errorf("read quota state: %w", err)
 		}
 	}
-	objective := req.ClassifyText
-	if objective == "" {
-		objective = req.Prompt
-	}
-	task := router.ClassifyText(objective)
 	task.PrefixHash = router.ComputePrefixHash(req.Prompt, req.Sandbox, req.WebSearch)
 	task.LegacyPrefixHash = router.ComputeLegacyPrefixHash(req.Prompt)
 	routeEffort := ""
+	fallbackEffort := ""
 	if req.explicitEffort {
 		routeEffort = req.Effort
+	} else if req.autoBuilderEffort {
+		fallbackEffort = req.Effort
 	}
 	opts := router.Options{
-		Exclude:               req.Exclude,
-		AuthorExclude:         req.AuthorExclude,
-		Provider:              req.Provider,
-		Model:                 req.Model,
-		WebSearch:             req.WebSearch,
-		Tier:                  req.Tier,
-		Effort:                routeEffort,
-		AutoCriticEffort:      req.autoCriticEffort,
-		RawModel:              req.rawModel,
-		Sandbox:               req.Sandbox,
-		StrictSandbox:         req.StrictSandbox,
-		NoFallback:            req.NoFallback,
-		Role:                  req.Role,
-		Config:                r.modelConfig(),
-		IgnoreAdapterCooldown: req.ignoreAdapterCooldown,
-		ExperimentID:          req.ExperimentID,
-		DisableExploration:    req.disableExploration,
-		ExperimentSeed:        req.WorkflowID,
-		ExploreRoll:           req.exploreRoll,
+		Exclude:                    req.Exclude,
+		AuthorExclude:              req.AuthorExclude,
+		Provider:                   req.Provider,
+		InternalProviderPreference: req.internalProviderPreference,
+		Model:                      req.Model,
+		WebSearch:                  req.WebSearch,
+		Tier:                       req.Tier,
+		Effort:                     routeEffort,
+		FallbackEffort:             fallbackEffort,
+		AutoBuilderEffort:          req.autoBuilderEffort,
+		AutoCriticEffort:           req.autoCriticEffort,
+		RawModel:                   req.rawModel,
+		Sandbox:                    req.Sandbox,
+		StrictSandbox:              req.StrictSandbox,
+		NoFallback:                 req.NoFallback,
+		Role:                       req.Role,
+		Config:                     cfg,
+		IgnoreAdapterCooldown:      req.ignoreAdapterCooldown,
+		ExperimentID:               req.ExperimentID,
+		DisableExploration:         req.disableExploration,
+		ExperimentSeed:             req.WorkflowID,
+		ExploreRoll:                req.exploreRoll,
 	}
 	now := time.Now()
 	candidates, err := router.Candidates(task, opts, state, now)
@@ -286,7 +310,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (out Response) {
 	}
 	routeReq := req
 	routeReq.nestedExecution = true
-	route, objective, task, explain, hasDecision, err := r.routeWithExplain(ctx, routeReq)
+	route, objective, task, explain, hasDecision, err := r.routeWithExplain(ctx, routeReq, &out)
 	req = applyRouteSelection(req, route)
 	emitStarted()
 	if hasDecision {
@@ -297,9 +321,11 @@ func (r *Runner) Run(ctx context.Context, req Request) (out Response) {
 		if ctx.Err() != nil {
 			code = proc.CancellationCode(ctx)
 		}
-		return failure(req, code, err)
+		failed := failure(req, code, err)
+		failed.TokensUsed, failed.CostUSD = out.TokensUsed, out.CostUSD
+		return failed
 	}
-	return r.execute(ctx, req, route, start)
+	return r.execute(ctx, req, route, start, out)
 }
 
 // NewWorkflowID allocates an identifier callers can persist before dispatch.
@@ -361,8 +387,8 @@ func (r *Runner) emitLedger(req Request, a Attempt, attemptID string) error {
 	return ledger.Emit(event)
 }
 
-func (r *Runner) execute(ctx context.Context, req Request, route Route, start time.Time) Response {
-	response := Response{Effort: req.Effort, Sandbox: req.Sandbox, Attempts: []Attempt{}}
+func (r *Runner) execute(ctx context.Context, req Request, route Route, start time.Time, response Response) Response {
+	response.Effort, response.Sandbox, response.Attempts = req.Effort, req.Sandbox, []Attempt{}
 	if req.phaseID == "" {
 		req.phaseID = "ph-" + newWorkflowID()[3:11]
 	}
@@ -388,9 +414,11 @@ func (r *Runner) execute(ctx context.Context, req Request, route Route, start ti
 			if ctx.Err() != nil {
 				resp := failure(req, proc.CancellationCode(ctx), context.Cause(ctx))
 				resp.orchestrationStopped = true
-				return resp
+				mergeResponse(&response, resp)
+				return response
 			}
-			return failure(req, 2, openErr)
+			mergeResponse(&response, failure(req, 2, openErr))
+			return response
 		}
 		if w != nil && !req.workspaceLocked {
 			releaseLock, lockErr := workspace.AcquireLock(ctx, w.Root, req.Sandbox == "read-only")
@@ -398,9 +426,11 @@ func (r *Runner) execute(ctx context.Context, req Request, route Route, start ti
 				if ctx.Err() != nil {
 					resp := failure(req, proc.CancellationCode(ctx), lockErr)
 					resp.orchestrationStopped = true
-					return resp
+					mergeResponse(&response, resp)
+					return response
 				}
-				return failure(req, int(ExitContractError), lockErr)
+				mergeResponse(&response, failure(req, int(ExitContractError), lockErr))
+				return response
 			}
 			req.workspaceLocked = true
 			defer func() { _ = releaseLock() }()
@@ -455,7 +485,29 @@ func (r *Runner) execute(ctx context.Context, req Request, route Route, start ti
 			attemptReq.explicitEffort = true
 			response.Effort = attemptReq.Effort
 		} else if !req.explicitEffort {
-			attemptReq.Effort = provider.DefaultTierEffort(effectiveTier, candidate.Model)
+			raw := req.Model
+			if req.rawModel != nil {
+				raw = *req.rawModel
+			}
+			cfg := r.modelConfig()
+			if !candidatePinnedByRawModel(cfg, raw, candidate.Provider) {
+				if rtm, ok := cfg.RoleTierModel(req.Role, effectiveTier, candidate.Provider); ok {
+					if suffix := provider.ModelEffortSuffix(rtm); suffix != "" {
+						attemptReq.Effort = suffix
+					}
+				}
+			}
+			if attemptReq.Effort == "" {
+				if req.Effort != "" {
+					attemptReq.Effort = req.Effort
+				} else {
+					attemptReq.Effort = provider.DefaultTierEffort(effectiveTier, candidate.Model)
+				}
+			}
+			if req.autoBuilderEffort {
+				attemptReq.explicitEffort = true
+				attemptReq.normalizedEffort = true
+			}
 			response.Effort = attemptReq.Effort
 		}
 		attemptID := newAttemptID()
@@ -468,7 +520,8 @@ func (r *Runner) execute(ctx context.Context, req Request, route Route, start ti
 		if result.ReturnCode != 0 && result.Error == nil {
 			result.Error = &provider.Error{Err: fmt.Errorf("provider exited with status %d", result.ReturnCode)}
 		}
-		reason, stat, rolledBack, afterErr := afterAttemptStats(ctx, req, w, snapshot, &result)
+		response.TokensUsed += result.TokensUsed
+		reason, stat, rolledBack, afterErr := r.afterAttemptStats(ctx, req, w, snapshot, &result, &response)
 		if afterErr != nil {
 			joined := afterErr
 			if result.Error != nil && result.Error.Err != nil && !errors.Is(afterErr, result.Error.Err) {
@@ -494,7 +547,6 @@ func (r *Runner) execute(ctx context.Context, req Request, route Route, start ti
 		}
 		response.Response, response.StructuredOutput = result.Response, result.StructuredOutput
 		response.SessionID = result.SessionID
-		response.TokensUsed += result.TokensUsed
 		if result.CostUSD != nil {
 			if response.CostUSD == nil {
 				response.CostUSD = new(float64)
@@ -502,7 +554,7 @@ func (r *Runner) execute(ctx context.Context, req Request, route Route, start ti
 			*response.CostUSD += *result.CostUSD
 		}
 		response.OK = response.ReturnCode == 0
-		if response.OK && w != nil && snapshot.Tree != "" {
+		if response.OK && response.workspaceDirty && w != nil && snapshot.Tree != "" {
 			retainedSnapshot = snapshot
 		} else {
 			retainedSnapshot = workspace.Snapshot{}
@@ -549,14 +601,20 @@ func (r *Runner) execute(ctx context.Context, req Request, route Route, start ti
 			break
 		}
 		if store != nil {
+			now := time.Now()
 			var storeErr error
 			if response.OK {
-				storeErr = store.Success(ctx, candidate.Provider, candidate.Model, route.Task.PrefixHash, time.Now())
+				storeErr = store.Success(ctx, candidate.Provider, candidate.Model, route.Task.PrefixHash, now)
 			} else {
-				storeErr = store.Record(ctx, candidate.Provider, candidate.Model, class, response.Error, time.Now())
+				storeErr = store.Record(ctx, candidate.Provider, candidate.Model, class, response.Error, now)
 			}
 			if storeErr != nil {
 				response.Warnings = append(response.Warnings, "quota persistence: "+storeErr.Error())
+			}
+			if len(result.RateLimitWindows) > 0 {
+				if winErr := store.RecordWindows(ctx, candidate.Provider, result.RateLimitWindows, now); winErr != nil {
+					response.Warnings = append(response.Warnings, "quota window persistence: "+winErr.Error())
+				}
 			}
 		}
 		if req.MaxTokens > 0 && response.TokensUsed > req.MaxTokens && failureRank(response.OK, response.RollbackFailed, response.ReturnCode, response.StopReason) < maxTokensFailureRank {
@@ -610,6 +668,7 @@ func restoreRetainedSnapshot(ctx context.Context, w *workspace.Workspace, snapsh
 	defer restoreCancel()
 	restoreErr := w.Restore(restoreCtx, snapshot)
 	if restoreErr == nil {
+		response.workspaceDirty = false
 		return true
 	}
 	response.OK = false
@@ -647,6 +706,9 @@ func (r *Runner) attempt(ctx context.Context, req Request, candidate router.Cand
 	rawModel := req.Model
 	if req.rawModel != nil {
 		rawModel = *req.rawModel
+	}
+	if !candidatePinnedByRawModel(r.modelConfig(), rawModel, candidate.Provider) {
+		rawModel = ""
 	}
 	provEffort := req.Effort
 	if candidate.Provider == "agy" && !req.explicitEffort {
@@ -709,6 +771,15 @@ func executorWithConfig(executor Executor, cfg *provider.ModelConfig) Executor {
 	return executor
 }
 
+func candidatePinnedByRawModel(cfg *provider.ModelConfig, raw, providerName string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	family, err := router.ProviderFamilyWithConfig(cfg, trimmed)
+	return err != nil || family == providerName
+}
+
 func beforeAttempt(ctx context.Context, _ Request, w *workspace.Workspace) (workspace.Snapshot, error) {
 	if w != nil {
 		return w.Capture(ctx)
@@ -716,50 +787,56 @@ func beforeAttempt(ctx context.Context, _ Request, w *workspace.Workspace) (work
 	return workspace.Snapshot{}, nil
 }
 
-// afterAttempt enforces workspace guards and restores the workspace after a
+// afterAttemptStats enforces workspace guards and restores the workspace after a
 // failed attempt. With rejectDegraded, an apparently successful attempt that
 // changed nothing and returned no meaningful content is converted into an
 // adapter failure in result, so the caller fails over.
-func afterAttempt(ctx context.Context, req Request, w *workspace.Workspace, before workspace.Snapshot, result *provider.Result) (string, error) {
-	reason, _, _, err := afterAttemptStats(ctx, req, w, before, result)
-	return reason, err
+func (r *Runner) cleanupWindow() time.Duration {
+	if r != nil && r.cleanupTimeout > 0 {
+		return r.cleanupTimeout
+	}
+	return 30 * time.Second
 }
 
-// afterAttemptStats is afterAttempt plus a count-only summary of workspace
-// changes made by the attempt, taken before any rollback.
-func afterAttemptStats(ctx context.Context, req Request, w *workspace.Workspace, before workspace.Snapshot, result *provider.Result) (string, workspace.DiffStat, bool, error) {
+func (r *Runner) afterAttemptStats(ctx context.Context, req Request, w *workspace.Workspace, before workspace.Snapshot, result *provider.Result, out *Response) (string, workspace.DiffStat, bool, error) {
 	var stat workspace.DiffStat
 	rolledBack := false
 	// Rollback must complete after cancellation, but may not hang indefinitely.
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
 	reason := ""
 	var guardErr error
 	var paths []string
 	changed := false
+	attemptDirty := false
 	if w != nil {
-		after, captureErr := w.Capture(cleanupCtx)
+		inspectCtx, inspectCancel := context.WithTimeout(context.WithoutCancel(ctx), r.cleanupWindow())
+		defer inspectCancel()
+		after, captureErr := w.Capture(inspectCtx)
 		if captureErr != nil {
-			if restoreErr := w.Restore(cleanupCtx, before); restoreErr != nil {
+			if restoreErr := w.Restore(inspectCtx, before); restoreErr != nil {
+				out.workspaceDirty = true
 				return StopReasonRollbackFailed, stat, false, errors.Join(captureErr, restoreErr)
 			}
+			out.workspaceDirty = false
 			return "contract_error", stat, true, captureErr
 		}
 		var changesErr error
-		paths, changesErr = w.Changes(cleanupCtx, before, after)
+		paths, changesErr = w.Changes(inspectCtx, before, after)
 		if changesErr != nil {
-			if restoreErr := w.Restore(cleanupCtx, before); restoreErr != nil {
+			if restoreErr := w.Restore(inspectCtx, before); restoreErr != nil {
+				out.workspaceDirty = true
 				return StopReasonRollbackFailed, stat, false, errors.Join(changesErr, restoreErr)
 			}
+			out.workspaceDirty = false
 			return "contract_error", stat, true, changesErr
 		}
 		changed = before.Tree != after.Tree || len(paths) != 0
 		if changed {
-			stat, _ = w.NumStat(cleanupCtx, before, after)
+			attemptDirty = true
+			stat, _ = w.NumStat(inspectCtx, before, after)
 		}
 	}
 	if req.rejectDegraded && result.Error == nil && result.ReturnCode == 0 && !changed {
-		if problem := degradedOutput(result.Response); problem != "" {
+		if problem := r.checkDegradedOutput(ctx, req, result.Response, out); problem != "" {
 			result.ReturnCode = 1
 			result.Error = &provider.Error{Class: quota.AdapterError, Err: fmt.Errorf("provider returned degraded output: %s", problem)}
 		}
@@ -783,13 +860,18 @@ func afterAttemptStats(ctx context.Context, req Request, w *workspace.Workspace,
 				}
 			}
 		}
-		if guardErr != nil || result.Error != nil || result.ReturnCode != 0 || ctx.Err() != nil {
-			if restoreErr := w.Restore(cleanupCtx, before); restoreErr != nil {
+		if changed && (guardErr != nil || result.Error != nil || result.ReturnCode != 0 || ctx.Err() != nil) {
+			restoreCtx, restoreCancel := context.WithTimeout(context.WithoutCancel(ctx), r.cleanupWindow())
+			defer restoreCancel()
+			if restoreErr := w.Restore(restoreCtx, before); restoreErr != nil {
+				out.workspaceDirty = true
 				return StopReasonRollbackFailed, stat, false, errors.Join(guardErr, restoreErr)
 			}
 			rolledBack = true
+			attemptDirty = false
 		}
 	}
+	out.workspaceDirty = attemptDirty
 	return reason, stat, rolledBack, guardErr
 }
 
@@ -810,6 +892,27 @@ func degradedOutput(response string) string {
 		return "empty response"
 	case len(trimmed) <= degradedGreetingLimit && greetingPattern.MatchString(trimmed):
 		return "canned greeting without task content"
+	}
+	return ""
+}
+
+// checkDegradedOutput preserves deterministic rejections before consulting Vertex.
+func (r *Runner) checkDegradedOutput(ctx context.Context, req Request, response string, out *Response) string {
+	if problem := degradedOutput(response); problem != "" {
+		return problem
+	}
+	trimmed := strings.TrimSpace(response)
+	if len(trimmed) >= 1200 {
+		return ""
+	}
+	event := telemetry.DecisionEvaluatedPayload{Hook: "check_degraded_output"}
+	defer func() { r.emitDecisionEvaluated(req, event) }()
+	answers := r.vertexAnswers(ctx, r.modelConfig(), req, out, &event, map[string]decision2.Question{
+		"substantive_attempt": decision2.NoulQuestion("Does the response make a substantive attempt to answer the objective?", "Substantive attempt", "Refusal, apology or meta-error with no task content"),
+	}, decisionEvidence{"objective", truncateUTF8Bytes(req.Prompt, decisionObjectiveLimit)}, decisionEvidence{"response", trimmed})
+	if a, ok := answers["substantive_attempt"]; ok && a.Noul <= 0.15 {
+		event.Action = "degraded_rejected"
+		return "no substantive attempt to answer the prompt"
 	}
 	return ""
 }

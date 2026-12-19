@@ -15,6 +15,7 @@ import (
 
 	"github.com/rjerrems/omni/internal/proc"
 	"github.com/rjerrems/omni/internal/provider"
+	"github.com/rjerrems/omni/internal/quota"
 )
 
 func TestVersionCommands(t *testing.T) {
@@ -1238,5 +1239,196 @@ func TestModelsDecisionConfigStatusAndForceSync(t *testing.T) {
 	reloaded, err := provider.LoadModelConfig(path)
 	if err != nil || !reflect.DeepEqual(reloaded.DecisionModel, want) {
 		t.Fatalf("reloaded decision config = %+v, err = %v", reloaded.DecisionModel, err)
+	}
+}
+
+func TestModelsSyncPreservesRoleMinRemainingQuota(t *testing.T) {
+	want := map[string]map[string]map[string]float64{
+		"builder": {
+			"claude": {"seven_day": 0.20},
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "normal sync", args: []string{"models", "sync"}},
+		{name: "force sync", args: []string{"models", "sync", "--force"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modelsPath := filepath.Join(t.TempDir(), "models.json")
+			cfg := provider.DefaultModelConfig()
+			cfg.RoleMinRemainingQuota = want
+			data, err := json.MarshalIndent(cfg, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(modelsPath, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			args := append(tc.args, "--models-file", modelsPath)
+			code, stdout, stderr := cli(t, args...)
+			if code != 0 {
+				t.Fatalf("models sync exit = %d, want 0: %s%s", code, stdout, stderr)
+			}
+
+			reloaded, err := provider.LoadModelConfig(modelsPath)
+			if err != nil {
+				t.Fatalf("LoadModelConfig: %v", err)
+			}
+			if !reflect.DeepEqual(reloaded.RoleMinRemainingQuota, want) {
+				t.Fatalf("RoleMinRemainingQuota = %#v, want %#v", reloaded.RoleMinRemainingQuota, want)
+			}
+		})
+	}
+}
+
+func TestModelsSyncForceRejectsCustomRoleMinRemainingQuotaProvider(t *testing.T) {
+	modelsPath := filepath.Join(t.TempDir(), "models.json")
+	cfg := provider.DefaultModelConfig()
+	cfg.Providers = append(cfg.Providers, "custom-prov")
+	cfg.RoleMinRemainingQuota = map[string]map[string]map[string]float64{
+		"builder": {"custom-prov": {"seven_day": 0.20}},
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modelsPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := cli(t, "models", "sync", "--force", "--models-file", modelsPath)
+	if code != 2 {
+		t.Fatalf("models sync --force exit = %d, want 2: %s%s", code, stdout, stderr)
+	}
+	combined := stdout + stderr
+	if !strings.Contains(combined, "custom-prov") {
+		t.Fatalf("output = %q, want error mentioning custom-prov", combined)
+	}
+
+	reloaded, err := provider.LoadModelConfig(modelsPath)
+	if err != nil {
+		t.Fatalf("LoadModelConfig after rejected --force: %v", err)
+	}
+	if !reflect.DeepEqual(reloaded.RoleMinRemainingQuota, cfg.RoleMinRemainingQuota) {
+		t.Fatalf("RoleMinRemainingQuota = %#v, want %#v", reloaded.RoleMinRemainingQuota, cfg.RoleMinRemainingQuota)
+	}
+}
+
+func TestStatusAndQuotaStatusIncludePersistedWindows(t *testing.T) {
+	dir := t.TempDir()
+	quotaPath := filepath.Join(dir, "quota.json")
+	modelsPath := filepath.Join(dir, "models.json")
+	if err := os.WriteFile(modelsPath, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	store := &quota.Store{Path: quotaPath}
+	if err := store.RecordWindows(context.Background(), "claude", map[string]quota.Window{
+		"seven_day": {Utilization: 0.72, ResetsAt: now.Add(24 * time.Hour)},
+	}, now); err != nil {
+		t.Fatalf("RecordWindows() error = %v", err)
+	}
+
+	code, stdout, stderr := cli(t, "quota", "status", "--quota-file", quotaPath)
+	if code != 0 {
+		t.Fatalf("quota status exit = %d: %s%s", code, stdout, stderr)
+	}
+	var quotaOut quota.State
+	if err := json.Unmarshal([]byte(stdout), &quotaOut); err != nil {
+		t.Fatalf("unmarshal quota status: %v\n%s", err, stdout)
+	}
+	if got := quotaOut.Windows["claude"]["seven_day"].Utilization; got != 0.72 {
+		t.Fatalf("quota status claude/seven_day = %v, want 0.72", got)
+	}
+
+	code, stdout, stderr = cli(t, "status", "--quota-file", quotaPath, "--models-file", modelsPath)
+	if code != 0 {
+		t.Fatalf("status exit = %d: %s%s", code, stdout, stderr)
+	}
+	var statusOut quota.State
+	if err := json.Unmarshal([]byte(stdout), &statusOut); err != nil {
+		t.Fatalf("unmarshal status: %v\n%s", err, stdout)
+	}
+	if got := statusOut.Windows["claude"]["seven_day"].Utilization; got != 0.72 {
+		t.Fatalf("status windows[claude][seven_day] = %v, want 0.72", got)
+	}
+}
+
+func TestModelsSyncForceRejectsDuplicateRoleMinRemainingQuotaKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "repeated identical role key",
+			raw:  `{"role_min_remaining_quota":{"builder":{"claude":{"seven_day":0.20}},"builder":{"codex":{"seven_day":0.10}}}}`,
+		},
+		{
+			name: "normalized role collision",
+			raw:  `{"role_min_remaining_quota":{"review":{"claude":{"seven_day":0.20}},"reviewer":{"codex":{"seven_day":0.10}}}}`,
+		},
+		{
+			name: "repeated identical provider key",
+			raw:  `{"role_min_remaining_quota":{"builder":{"claude":{"seven_day":0.20},"claude":{"five_hour":0.10}}}}`,
+		},
+		{
+			name: "normalized provider collision",
+			raw:  `{"role_min_remaining_quota":{"builder":{"claude":{"seven_day":0.20}," CLAUDE ":{"five_hour":0.10}}}}`,
+		},
+		{
+			name: "repeated identical window key",
+			raw:  `{"role_min_remaining_quota":{"builder":{"claude":{"seven_day":0.20,"seven_day":0.05}}}}`,
+		},
+		{
+			name: "normalized window collision",
+			raw:  `{"role_min_remaining_quota":{"builder":{"claude":{"seven_day":0.20," SEVEN_DAY ":0.05}}}}`,
+		},
+		{
+			name: "repeated top-level quota field",
+			raw:  `{"role_min_remaining_quota":{"builder":{"claude":{"seven_day":0.20}}},"role_min_remaining_quota":{"critic":{"codex":{"seven_day":0.10}}}}`,
+		},
+		{
+			name: "repeated top-level quota field with normalized role collision",
+			raw:  `{"role_min_remaining_quota":{"review":{"claude":{"seven_day":0.20}}},"role_min_remaining_quota":{"reviewer":{"codex":{"seven_day":0.10}}}}`,
+		},
+	}
+
+	for _, mode := range []struct {
+		name string
+		args []string
+	}{
+		{name: "normal sync", args: []string{"models", "sync"}},
+		{name: "force sync", args: []string{"models", "sync", "--force"}},
+	} {
+		for _, tc := range tests {
+			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
+				modelsPath := filepath.Join(t.TempDir(), "models.json")
+				if err := os.WriteFile(modelsPath, []byte(tc.raw), 0600); err != nil {
+					t.Fatal(err)
+				}
+
+				args := append(append([]string(nil), mode.args...), "--models-file", modelsPath)
+				code, stdout, stderr := cli(t, args...)
+				if code != 2 {
+					t.Fatalf("%s exit = %d, want 2: %s%s", mode.name, code, stdout, stderr)
+				}
+				combined := stdout + stderr
+				if !strings.Contains(combined, "duplicate") {
+					t.Fatalf("output = %q, want duplicate key error", combined)
+				}
+
+				after, err := os.ReadFile(modelsPath)
+				if err != nil {
+					t.Fatalf("ReadFile after rejected %s: %v", mode.name, err)
+				}
+				if string(after) != tc.raw {
+					t.Fatalf("models.json modified on rejected %s:\ngot:  %s\nwant: %s", mode.name, string(after), tc.raw)
+				}
+			})
+		}
 	}
 }

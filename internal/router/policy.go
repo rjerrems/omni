@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -40,12 +41,21 @@ type Options struct {
 	Role string
 	// Provider pins or prefers a specific primary provider ("auto" clears preference).
 	Provider string
+	// InternalProviderPreference marks Provider as an internal selection or
+	// probe rather than an explicit user pin, so role_min_remaining_quota
+	// reserves still apply to it.
+	InternalProviderPreference bool
 	// Model requests a specific model identifier or alias.
 	Model string
 	// RawModel preserves the unnormalized model string when resolving agy effort.
 	RawModel *string
 	// Effort specifies the reasoning effort level for supported providers.
 	Effort string
+	// AutoBuilderEffort enables automatic builder effort selection when Effort is empty.
+	AutoBuilderEffort bool
+	// FallbackEffort supplies the stage default effort when AutoBuilderEffort is
+	// true and no RoleTierModel suffix applies.
+	FallbackEffort string
 	// AutoCriticEffort enables automatic effort selection when Effort is empty.
 	AutoCriticEffort bool
 	// WebSearch enables web search capability scoring when non-empty.
@@ -108,6 +118,7 @@ const (
 
 	ReasonCooldownProv  ExcludeReason = "cooldown_provider"
 	ReasonCooldownModel ExcludeReason = "cooldown_model"
+	ReasonQuotaReserve  ExcludeReason = "quota_reserve"
 )
 
 const maxExplainedCandidate = 4
@@ -305,6 +316,23 @@ func rankCandidates(task Task, options Options, state quota.State, now time.Time
 				*excluded = append(*excluded, ExplainExclusion{Provider: name, Model: model, Reason: ReasonCooldownModel})
 			}
 			continue
+		}
+		exemptFromReserve := pinned && name == primary && !options.InternalProviderPreference
+		if !exemptFromReserve && normRole != "" {
+			if quotas := cfg.RoleMinRemainingQuotas(normRole, name); len(quotas) > 0 {
+				reserveBlocked := false
+				for _, windowName := range slices.Sorted(maps.Keys(quotas)) {
+					minRemaining := quotas[windowName]
+					if util, ok := state.WindowUtilization(name, windowName, now); ok && (1.0-util) < (minRemaining-1e-9) {
+						exclude(name, ReasonQuotaReserve)
+						reserveBlocked = true
+						break
+					}
+				}
+				if reserveBlocked {
+					continue
+				}
+			}
 		}
 		score := 100 - i
 		if provider.WebSearchEnabled(options.WebSearch) {
@@ -690,6 +718,26 @@ func resolveProviderModel(cfg *provider.ModelConfig, name, model string, options
 				return "", err
 			}
 			eff := provider.AutomaticCriticEffort(tier, raw, base)
+			return provider.ResolveAGYModelWithConfig(cfg, model, raw, eff, true)
+		}
+		if options.Effort == "" && options.AutoBuilderEffort {
+			base, err := provider.ResolveAGYModelWithConfig(cfg, model, "", "", false)
+			if err != nil {
+				return "", err
+			}
+			eff := ""
+			if strings.TrimSpace(raw) == "" && cfg != nil {
+				if rtm, ok := cfg.RoleTierModel(options.Role, tier, name); ok {
+					eff = provider.ModelEffortSuffix(rtm)
+				}
+			}
+			if eff == "" {
+				if options.FallbackEffort != "" {
+					eff = options.FallbackEffort
+				} else {
+					eff = provider.RoleTierEffort(cfg, options.Role, tier, name, raw, base)
+				}
+			}
 			return provider.ResolveAGYModelWithConfig(cfg, model, raw, eff, true)
 		}
 		return provider.ResolveAGYModelWithConfig(cfg, model, raw, options.Effort, true)

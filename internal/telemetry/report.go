@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -120,6 +121,23 @@ type RefineStats struct {
 	CriticObservations int     `json:"critic_observations"`
 }
 
+// DecisionStats aggregates calls per (hook, provider, model).
+type DecisionStats struct {
+	Hook        string         `json:"hook"`
+	Provider    string         `json:"provider"`
+	Model       string         `json:"model,omitempty"`
+	Calls       int            `json:"calls"`
+	OK          int            `json:"ok"`
+	Timeouts    int            `json:"timeouts"`
+	Errors      int            `json:"errors"`
+	Invalid     int            `json:"invalid"`
+	P50MS       int64          `json:"p50_ms"`
+	P90MS       int64          `json:"p90_ms"`
+	TotalTokens int            `json:"total_tokens"`
+	CostUSD     float64        `json:"cost_usd"`
+	Actions     map[string]int `json:"actions,omitempty"`
+}
+
 // ProviderStats aggregates attempts per (role, provider, model). CostUSD is
 // provider-reported only; EstimatedCostUSD is a reference-price estimate and is
 // never mixed into CostUSD.
@@ -184,6 +202,7 @@ type Report struct {
 	Subcommands         []SubcommandStats    `json:"subcommands"`
 	Refine              RefineStats          `json:"refine"`
 	Providers           []ProviderStats      `json:"providers"`
+	Decisions           []DecisionStats      `json:"decisions,omitempty"`
 	Phases              []PhaseStats         `json:"phases,omitempty"`
 	Experiments         []ExperimentArmStats `json:"experiments,omitempty"`
 	Exclusions          []ExclusionStats     `json:"exclusions"`
@@ -332,6 +351,12 @@ func generateReport(paths []string, since time.Duration, now time.Time) (Report,
 		dur []int64
 	}
 	phases := map[phaseKey]*phaseAcc{}
+	type decisionKey struct{ hook, provider, model string }
+	type decisionAcc struct {
+		st  DecisionStats
+		dur []int64
+	}
+	decisions := map[decisionKey]*decisionAcc{}
 	type attemptMeta struct {
 		role   string
 		phase  string
@@ -482,6 +507,41 @@ func generateReport(paths []string, since time.Duration, now time.Time) (Report,
 			if p := env.ReviewObserved; p != nil && p.Scope == "critic" && env.WorkflowID != "" {
 				refineCritic[env.WorkflowID]++
 			}
+		case EventDecisionEvaluated:
+			p := env.DecisionEvaluated
+			if p == nil {
+				continue
+			}
+			key := decisionKey{p.Hook, p.Provider, p.Model}
+			a := decisions[key]
+			if a == nil {
+				a = &decisionAcc{st: DecisionStats{Hook: p.Hook, Provider: p.Provider, Model: p.Model}}
+				decisions[key] = a
+			}
+			a.st.Calls++
+			a.dur = append(a.dur, p.DurationMS)
+			switch p.Outcome {
+			case "ok":
+				a.st.OK++
+			case "timeout":
+				a.st.Timeouts++
+			case "error":
+				a.st.Errors++
+			case "invalid":
+				a.st.Invalid++
+			}
+			if u := p.Usage; u != nil {
+				a.st.TotalTokens += u.TotalTokens
+				if u.CostUSD != nil {
+					a.st.CostUSD += *u.CostUSD
+				}
+			}
+			if p.Action != "" && p.Action != "none" {
+				if a.st.Actions == nil {
+					a.st.Actions = map[string]int{}
+				}
+				a.st.Actions[p.Action]++
+			}
 		}
 	}
 	dq.TotalEvents = kept
@@ -621,6 +681,23 @@ func generateReport(paths []string, since time.Duration, now time.Time) (Report,
 		a, b := rep.Providers[i], rep.Providers[j]
 		if a.Role != b.Role {
 			return a.Role < b.Role
+		}
+		if a.Provider != b.Provider {
+			return a.Provider < b.Provider
+		}
+		return a.Model < b.Model
+	})
+
+	for _, a := range decisions {
+		slices.Sort(a.dur)
+		a.st.P50MS = percentile(a.dur, 50)
+		a.st.P90MS = percentile(a.dur, 90)
+		rep.Decisions = append(rep.Decisions, a.st)
+	}
+	sort.Slice(rep.Decisions, func(i, j int) bool {
+		a, b := rep.Decisions[i], rep.Decisions[j]
+		if a.Hook != b.Hook {
+			return a.Hook < b.Hook
 		}
 		if a.Provider != b.Provider {
 			return a.Provider < b.Provider
@@ -1081,6 +1158,8 @@ func readEvents(r io.Reader, out *[]reportEvent, dq *DataQuality) error {
 				dq.MalformedLines++
 			} else if ts, terr := time.Parse(time.RFC3339Nano, env.Timestamp); terr != nil {
 				dq.MalformedLines++
+			} else if env.Type == EventDecisionEvaluated && !validDecisionEvaluatedEnvelope(env) {
+				dq.MalformedLines++
 			} else {
 				*out = append(*out, reportEvent{env: env, ts: ts})
 			}
@@ -1092,6 +1171,33 @@ func readEvents(r io.Reader, out *[]reportEvent, dq *DataQuality) error {
 			return err
 		}
 	}
+}
+
+func validDecisionEvaluatedEnvelope(env Envelope) bool {
+	if err := Validate(env); err != nil {
+		return false
+	}
+	p := env.DecisionEvaluated
+	if p == nil || p.Hook == "" || p.Provider == "" {
+		return false
+	}
+	switch p.Outcome {
+	case "ok", "timeout", "error", "invalid":
+	default:
+		return false
+	}
+	if p.DurationMS < 0 || p.Count < 0 {
+		return false
+	}
+	if u := p.Usage; u != nil {
+		if u.InputTokens < 0 || u.OutputTokens < 0 || u.CachedTokens < 0 || u.ReasoningTokens < 0 || u.TotalTokens < 0 {
+			return false
+		}
+		if u.CostUSD != nil && (!(*u.CostUSD >= 0) || math.IsInf(*u.CostUSD, 0)) {
+			return false
+		}
+	}
+	return true
 }
 
 // percentile returns the nearest-rank percentile of sorted values.
@@ -1160,6 +1266,21 @@ func FormatReportText(r Report) string {
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "  total reported cost=$%.4f  total estimated equivalent=$%.4f\n", r.TotalReportedCostUSD, r.TotalEstimatedCostUSD)
+	if len(r.Decisions) > 0 {
+		b.WriteString("\nDecisions\n")
+		for _, d := range r.Decisions {
+			name := d.Provider
+			if d.Model != "" {
+				name += "/" + d.Model
+			}
+			fmt.Fprintf(&b, "  %s %s calls=%d ok=%d timeouts=%d errors=%d invalid=%d p50=%dms p90=%dms tokens=%d cost=$%.4f",
+				d.Hook, name, d.Calls, d.OK, d.Timeouts, d.Errors, d.Invalid, d.P50MS, d.P90MS, d.TotalTokens, d.CostUSD)
+			if len(d.Actions) > 0 {
+				fmt.Fprintf(&b, "  actions: %s", fmtCounts(d.Actions))
+			}
+			b.WriteByte('\n')
+		}
+	}
 	if len(r.Phases) > 0 {
 		b.WriteString("\nPhases\n")
 		for _, p := range r.Phases {

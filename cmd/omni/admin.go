@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -502,6 +503,7 @@ func loadForcedModelsConfig(path string, cfg provider.ModelConfig) (provider.Mod
 		PairingPreference     map[string][]string                  `json:"pairing_preference"`
 		BalanceRoles          []string                             `json:"balance_roles"`
 		RoleFallbackProviders map[string][]string                  `json:"role_fallback_providers"`
+		RoleMinRemainingQuota provider.RoleMinRemainingQuotaField  `json:"role_min_remaining_quota"`
 		DecisionModel         *provider.DecisionModelConfig        `json:"decision_model"`
 	}
 	if err := json.Unmarshal(data, &existing); err != nil {
@@ -553,20 +555,46 @@ func loadForcedModelsConfig(path string, cfg provider.ModelConfig) (provider.Mod
 			cfg.RoleFallbackProviders[norm] = provider.NormalizeProviders(provs)
 		}
 	}
+	if existing.RoleMinRemainingQuota.Set {
+		decodedQuota := existing.RoleMinRemainingQuota.Quota
+		if decodedQuota != nil {
+			known := make(map[string]bool)
+			for _, p := range provider.DeterministicProviders(cfg) {
+				known[p] = true
+			}
+			for _, role := range slices.Sorted(maps.Keys(decodedQuota)) {
+				provMap := decodedQuota[role]
+				for _, prov := range slices.Sorted(maps.Keys(provMap)) {
+					if !known[prov] {
+						return provider.ModelConfig{}, fmt.Errorf("role_min_remaining_quota[%q] references provider %q not present after forced reset (remove it or sync without --force)", role, prov)
+					}
+					winMap := provMap[prov]
+					for _, win := range slices.Sorted(maps.Keys(winMap)) {
+						threshold := winMap[win]
+						if math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold <= 0 || threshold > 1 {
+							return provider.ModelConfig{}, fmt.Errorf("invalid threshold %v in role_min_remaining_quota[%q][%q][%q]: must be in (0, 1]", threshold, role, prov, win)
+						}
+					}
+				}
+			}
+		}
+		cfg.RoleMinRemainingQuota = decodedQuota
+	}
 	return cfg, nil
 }
 
 type persistedModelConfig struct {
-	Providers             *[]string                               `json:"providers,omitempty"`
-	DisabledProviders     []string                                `json:"disabled_providers,omitempty"`
-	Tiers                 map[string]map[string]string            `json:"tiers,omitempty"`
-	Roles                 *persistedRoleConfig                    `json:"roles,omitempty"`
-	ProviderModels        map[string]persistedProviderModelConfig `json:"provider_models,omitempty"`
-	RoutingPriors         *map[string]map[string]map[string]int   `json:"routing_priors,omitempty"`
-	PairingPreference     *map[string][]string                    `json:"pairing_preference,omitempty"`
-	BalanceRoles          *[]string                               `json:"balance_roles,omitempty"`
-	RoleFallbackProviders *map[string][]string                    `json:"role_fallback_providers,omitempty"`
-	DecisionModel         *provider.DecisionModelConfig           `json:"decision_model,omitempty"`
+	Providers             *[]string                                 `json:"providers,omitempty"`
+	DisabledProviders     []string                                  `json:"disabled_providers,omitempty"`
+	Tiers                 map[string]map[string]string              `json:"tiers,omitempty"`
+	Roles                 *persistedRoleConfig                      `json:"roles,omitempty"`
+	ProviderModels        map[string]persistedProviderModelConfig   `json:"provider_models,omitempty"`
+	RoutingPriors         *map[string]map[string]map[string]int     `json:"routing_priors,omitempty"`
+	PairingPreference     *map[string][]string                      `json:"pairing_preference,omitempty"`
+	BalanceRoles          *[]string                                 `json:"balance_roles,omitempty"`
+	RoleFallbackProviders *map[string][]string                      `json:"role_fallback_providers,omitempty"`
+	RoleMinRemainingQuota *map[string]map[string]map[string]float64 `json:"role_min_remaining_quota,omitempty"`
+	DecisionModel         *provider.DecisionModelConfig             `json:"decision_model,omitempty"`
 }
 
 type persistedRoleConfig struct {
@@ -611,6 +639,9 @@ func modelConfigJSON(defaults, cfg provider.ModelConfig, full bool) persistedMod
 	}
 	if cfg.RoleFallbackProviders != nil {
 		out.RoleFallbackProviders = &cfg.RoleFallbackProviders
+	}
+	if cfg.RoleMinRemainingQuota != nil {
+		out.RoleMinRemainingQuota = &cfg.RoleMinRemainingQuota
 	}
 	for tier, models := range cfg.Tiers {
 		defModels, exists := defaults.Tiers[tier]

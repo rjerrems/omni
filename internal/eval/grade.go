@@ -41,6 +41,8 @@ type ResearchGrade struct {
 	URLsBroken       int      `json:"urls_broken"`
 	BrokenURLs       []string `json:"broken_urls,omitempty"`
 	DomainLeakage    []string `json:"domain_leakage,omitempty"`
+	SemanticJudged   bool     `json:"semantic_judged,omitempty"`
+	SemanticLeakage  bool     `json:"semantic_leakage,omitempty"`
 }
 
 // RunRecord is the graded outcome of one arm's attempt at a task.
@@ -180,6 +182,12 @@ func containsAll(text string, terms []string) bool {
 
 // GradeReview scores structured findings against the task's expected defects.
 func GradeReview(task Task, armRes ArmResult) RunRecord {
+	return GradeReviewWithJudge(context.Background(), nil, task, armRes)
+}
+
+// GradeReviewWithJudge is GradeReview plus optional semantic matching of defects that the
+// deterministic keyword check missed. A nil judge or any judge error keeps the deterministic result.
+func GradeReviewWithJudge(ctx context.Context, judge SemanticJudge, task Task, armRes ArmResult) RunRecord {
 	rec := newRunRecord(task, armRes)
 	grade := &ReviewGrade{ExpectedCount: len(task.ExpectedDefects), TotalFindings: len(armRes.Findings)}
 	rec.Review = grade
@@ -197,13 +205,25 @@ func GradeReview(task Task, armRes ArmResult) RunRecord {
 		return rec
 	}
 
-	for _, defect := range task.ExpectedDefects {
+	deterministic := make([]bool, len(task.ExpectedDefects))
+	var unmatched []int
+	for i, defect := range task.ExpectedDefects {
 		rank := severityRank(defect.MinSeverity, minRank)
-		matched := slices.ContainsFunc(armRes.Findings, func(finding runner.Finding) bool {
+		deterministic[i] = slices.ContainsFunc(armRes.Findings, func(finding runner.Finding) bool {
 			return severityRank(finding.Severity, -1) >= rank &&
 				matchesReviewFile(defect.File, finding.File) &&
 				containsAll(strings.ToLower(finding.Title+" "+finding.Trigger+" "+finding.Remediation), defect.Keywords)
 		})
+		if !deterministic[i] || (len(defect.Keywords) == 0 && (defect.ID != "" || defect.Description != "")) {
+			unmatched = append(unmatched, i)
+		}
+	}
+	semantic := semanticReviewMatches(ctx, judge, task, armRes.Findings, minRank, unmatched)
+	for i, defect := range task.ExpectedDefects {
+		matched := deterministic[i]
+		if v, ok := semantic[i]; ok {
+			matched = v
+		}
 		if matched {
 			grade.MatchedCount++
 		} else {
@@ -220,16 +240,33 @@ func GradeReview(task Task, armRes ArmResult) RunRecord {
 
 // GradeResearch applies the task's checklist and optionally checks cited links.
 func GradeResearch(ctx context.Context, task Task, armRes ArmResult, client *http.Client, skipURLCheck bool) RunRecord {
+	return GradeResearchWithJudge(ctx, nil, task, armRes, client, skipURLCheck)
+}
+
+// GradeResearchWithJudge is GradeResearch plus optional semantic checklist and domain-leakage
+// judging in one batched call. Deterministic must_not_match violations still fail an item, and a
+// nil judge or judge error keeps deterministic substring grading.
+func GradeResearchWithJudge(ctx context.Context, judge SemanticJudge, task Task, armRes ArmResult, client *http.Client, skipURLCheck bool) RunRecord {
 	rec := newRunRecord(task, armRes)
 	grade := &ResearchGrade{ChecklistTotal: len(task.Checklist)}
 	rec.Research = grade
 
 	response := strings.ToLower(armRes.Response)
-	for _, item := range task.Checklist {
+	var semPassed, semJudged []bool
+	var semLeak, semLeakJudged bool
+	if armRes.Response != "" {
+		semPassed, semJudged, semLeak, semLeakJudged = semanticResearch(ctx, judge, task, armRes.Response)
+	}
+	grade.SemanticJudged = slices.Contains(semJudged, true) || semLeakJudged
+	for i, item := range task.Checklist {
 		forbidden := slices.ContainsFunc(item.MustNotMatch, func(term string) bool {
 			return strings.Contains(response, strings.ToLower(term))
 		})
-		if containsAll(response, item.MustMatch) && !forbidden {
+		ok := containsAll(response, item.MustMatch)
+		if semJudged != nil && semJudged[i] {
+			ok = semPassed[i]
+		}
+		if ok && !forbidden {
 			grade.ChecklistPassed++
 		} else {
 			grade.FailedItems = append(grade.FailedItems, item.ID)
@@ -241,6 +278,12 @@ func GradeResearch(ctx context.Context, task Task, armRes ArmResult, client *htt
 		for _, phrase := range []string{"sharding", "ga managed services", "dpa notice", "day 1 checklist"} {
 			if strings.Contains(response, phrase) && !strings.Contains(prompt, phrase) {
 				grade.DomainLeakage = append(grade.DomainLeakage, phrase)
+			}
+		}
+		if semLeakJudged && semLeak {
+			grade.SemanticLeakage = true
+			if len(grade.DomainLeakage) == 0 {
+				grade.DomainLeakage = append(grade.DomainLeakage, "semantic:off_topic")
 			}
 		}
 	}
@@ -442,6 +485,8 @@ type SuiteConfig struct {
 	OutDir       string
 	HTTPClient   *http.Client
 	SkipURLCheck bool
+	// SemanticJudge optionally enables semantic grading for T3 and T5; nil keeps it deterministic.
+	SemanticJudge SemanticJudge
 }
 
 // SuiteResult holds the ordered graded attempts and scorecard metadata.
@@ -544,9 +589,9 @@ func runSuiteAttempt(ctx context.Context, cfg SuiteConfig, task Task, manifestDi
 		case "T1", "T2":
 			rec, diff = gradeCoding(ctx, task, manifestDir, sb, armRes)
 		case "T3":
-			rec = GradeReview(task, armRes)
+			rec = GradeReviewWithJudge(ctx, cfg.SemanticJudge, task, armRes)
 		case "T5":
-			rec = GradeResearch(ctx, task, armRes, cfg.HTTPClient, cfg.SkipURLCheck)
+			rec = GradeResearchWithJudge(ctx, cfg.SemanticJudge, task, armRes, cfg.HTTPClient, cfg.SkipURLCheck)
 		}
 	}
 	if err := ctx.Err(); err != nil {

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rjerrems/omni/internal/decision2"
 	"github.com/rjerrems/omni/internal/eval"
 )
 
@@ -26,6 +27,10 @@ func main() {
 }
 
 func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runMainWithSuite(ctx, args, stdout, stderr, eval.RunSuite)
+}
+
+func runMainWithSuite(ctx context.Context, args []string, stdout, stderr io.Writer, runSuite func(context.Context, eval.SuiteConfig) (eval.SuiteResult, error)) int {
 	flags := flag.NewFlagSet("omni-eval", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	manifest := flags.String("manifest", "~/.local/share/omni-eval/manifest.json", "benchmark manifest path")
@@ -43,6 +48,10 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	validate := flags.Bool("validate", false, "validate reference holdouts and review patches")
 	checkURLs := flags.Bool("check-urls", false, "run live HTTP checks on research citations")
 	skipURLCheck := flags.Bool("skip-url-check", false, "deprecated: skip live citation checks (already disabled by default)")
+	semanticJudge := flags.Bool("semantic-judge", semanticJudgeEnvEnabled(os.Getenv("OMNI_EVAL_SEMANTIC_JUDGE")),
+		"enable Vertex AI semantic judging with deterministic fallback (opt-in via this flag or OMNI_EVAL_SEMANTIC_JUDGE).\n"+
+			"Sends T3 defect metadata (IDs, file names, keywords, and descriptions) and truncated eligible findings, plus T5 task prompts, reports, and full checklist criteria (must_match and must_not_match patterns).\n"+
+			"Separately, the omni Vertex decision model (OMNI_DECISION_MODEL=vertex or an enabled decision_model.providers list that includes vertex) sends bounded prompt, diff, finding, and output excerpts and full --verify command strings during refine stall detection. Do not embed secrets or tokens inline in --verify commands.")
 	out := flags.String("out", "", "output directory (default ~/.local/share/omni-eval/results/<UTC timestamp>-<mode>)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -173,11 +182,17 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	} else {
 		b = eval.NativeAGYArm{Spec: eval.ArmSpec{Name: *bName, Kind: "native-agy", Binary: *bBin, NativeModel: *nativeModel}}
 	}
-	res, err := eval.RunSuite(ctx, eval.SuiteConfig{
+	suite := eval.SuiteConfig{
 		Mode: *mode, ManifestPath: manifestPath, Repeats: *repeats, OutDir: *out,
 		Arms:        []eval.SuiteArm{{Name: *aName, Arm: a}, {Name: *bName, Arm: b}},
 		TrackFilter: tracks, TaskFilter: tasks, SkipURLCheck: !*checkURLs,
-	})
+	}
+	if *semanticJudge {
+		// The project resolves from VERTEX_DECISION_PROJECT, GOOGLE_CLOUD_PROJECT, or GCLOUD_PROJECT;
+		// an unset project or unavailable credentials fail open to deterministic grading.
+		suite.SemanticJudge = decision2.NewClient(decision2.Options{})
+	}
+	res, err := runSuite(ctx, suite)
 	if err != nil {
 		return fail(1, err)
 	}
@@ -188,6 +203,15 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func semanticJudgeEnvEnabled(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseFilter(value, name string) ([]string, error) {

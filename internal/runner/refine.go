@@ -12,6 +12,7 @@ import (
 	"github.com/rjerrems/omni/internal/experiment"
 	"github.com/rjerrems/omni/internal/proc"
 	"github.com/rjerrems/omni/internal/provider"
+	"github.com/rjerrems/omni/internal/router"
 	"github.com/rjerrems/omni/internal/verify"
 	"github.com/rjerrems/omni/internal/workspace"
 )
@@ -81,6 +82,7 @@ type refinement struct {
 	experimentCriticEffort  string
 	experimentPairMode      string
 	disableRouterExplore    bool
+	workspaceDirty          bool
 
 	rawCriticTier         string
 	firstPassVerifyPassed *bool
@@ -156,8 +158,14 @@ func (r *Runner) Refine(ctx context.Context, request RefineRequest) (out RefineR
 	buildReq := s.req.Request
 	s.remediating = false
 	buildReq.Effort = s.builderEffort("build", 0)
+	buildReq.normalizedEffort = true
+	if s.hasExplicitBuilderEffort() {
+		buildReq.explicitEffort = true
+	} else {
+		buildReq.explicitEffort = false
+		buildReq.autoBuilderEffort = true
+	}
 	s.expInitialBuildEffort = buildReq.Effort
-	buildReq.explicitEffort = true
 	buildReq.Exclude = append(append([]string(nil), buildReq.Exclude...), cfg.ExcludedForRole("builder")...)
 	if reservedCritic != "" {
 		// Reserve the selected critic's family even if the builder falls back.
@@ -260,7 +268,7 @@ func (s *refinement) finish(ctx context.Context) {
 			s.out.Error = "rollback failed"
 		}
 	}
-	if s.out.OK || s.baseline.Tree == "" {
+	if s.out.OK || s.baseline.Tree == "" || (!s.workspaceDirty && !s.out.RollbackFailed) {
 		return
 	}
 	snapshot := s.verified
@@ -322,12 +330,53 @@ func (s *refinement) budget(ctx context.Context, req *Request) bool {
 	}
 	return true
 }
+func (s *refinement) hasExplicitBuilderEffort() bool {
+	return s.req.BuilderEffort != "" || s.rawEffort != "" || s.experimentBuilderEffort != ""
+}
+
+func maxEffort(a, b string) string {
+	rank := func(e string) int {
+		switch strings.ToLower(strings.TrimSpace(e)) {
+		case "low":
+			return 1
+		case "medium":
+			return 2
+		case "high":
+			return 3
+		case "xhigh":
+			return 4
+		case "max":
+			return 5
+		default:
+			return 0
+		}
+	}
+	if rank(b) > rank(a) {
+		return b
+	}
+	return a
+}
+
 func (s *refinement) builderEffort(phase string, round int) string {
 	if s.req.BuilderEffort != "" {
 		return s.req.BuilderEffort
 	}
 	if s.rawEffort != "" {
 		return s.rawEffort
+	}
+	escalate := (phase == "remediate" && round >= 2) || (phase == "self_repair" && s.remediating)
+	if s.experimentBuilderEffort == "" && s.runner != nil && s.out.Builder != "" {
+		cfg := s.runner.modelConfig()
+		if !candidatePinnedByRawModel(cfg, s.req.Model, s.out.Builder) {
+			if rtm, ok := cfg.RoleTierModel("builder", s.req.Tier, s.out.Builder); ok {
+				if suffix := provider.ModelEffortSuffix(rtm); suffix != "" {
+					if escalate {
+						return maxEffort(suffix, "high")
+					}
+					return suffix
+				}
+			}
+		}
 	}
 	if strings.EqualFold(s.req.Tier, "deep") {
 		return "high"
@@ -369,6 +418,7 @@ func (s *refinement) prepareCriticRequest(base Request, providerName, modelName,
 	req := base
 	req.Role = "critic"
 	req.Provider, req.Model, req.NoFallback = providerName, modelName, noFallback
+	req.internalProviderPreference = s.req.CriticModel == ""
 	req.Tier = s.criticTier
 	if s.req.CriticModel != "" {
 		req.Tier = ""
@@ -395,6 +445,22 @@ func (s *refinement) prepareCriticRequest(base Request, providerName, modelName,
 	return req
 }
 
+func builderPinnedByRequest(cfg *provider.ModelConfig, req Request, builder string) bool {
+	if builder == "" || req.internalProviderPreference {
+		return false
+	}
+	prov := strings.ToLower(strings.TrimSpace(req.Provider))
+	if prov != "" && prov != "auto" {
+		return prov == builder
+	}
+	raw := strings.TrimSpace(req.Model)
+	if raw == "" {
+		return false
+	}
+	family, err := router.ProviderFamilyWithConfig(cfg, raw)
+	return err == nil && family == builder
+}
+
 func (s *refinement) builderRequest(ctx context.Context, phase string, remediationRound int) (Request, error) {
 	cfg := s.runner.modelConfig()
 	req := s.req.Request
@@ -403,10 +469,16 @@ func (s *refinement) builderRequest(ctx context.Context, phase string, remediati
 	req.Role = "builder"
 	req.Effort = s.builderEffort(phase, remediationRound)
 	req.explicitEffort = true
+	req.normalizedEffort = true
 	req.Provider, req.Model, req.NoFallback = s.out.Builder, s.builderModel, true
+	req.internalProviderPreference = !builderPinnedByRequest(cfg, s.req.Request, s.out.Builder)
 	if s.out.Builder == "agy" {
 		if req.Effort == "low" || req.Effort == "medium" || req.Effort == "high" || req.Effort == "xhigh" {
-			resolved, err := provider.ResolveAGYModelWithConfig(cfg, s.builderModel, s.rawModel, req.Effort, true)
+			raw := ""
+			if candidatePinnedByRawModel(cfg, s.rawModel, "agy") {
+				raw = s.rawModel
+			}
+			resolved, err := provider.ResolveAGYModelWithConfig(cfg, s.builderModel, raw, req.Effort, true)
 			if err != nil {
 				return Request{}, fmt.Errorf("resolve agy builder model: %w", err)
 			}
@@ -440,10 +512,13 @@ func (s *refinement) build(ctx context.Context, req Request, phase string) bool 
 	if !s.budget(ctx, &req) || !s.event(ctx, phase, "start") {
 		return false
 	}
-	req.rejectDegraded = true
+	req.rejectDegraded = phase != "self_repair"
 	req.Role, req.Round = "builder", s.round
 	req.phaseName = phase
 	response := s.runner.Run(ctx, req)
+	if response.workspaceDirty {
+		s.workspaceDirty = true
+	}
 	mergeResponse(&s.out.Response, response)
 	if response.Provider != "" {
 		s.out.Builder = response.Provider
@@ -453,6 +528,7 @@ func (s *refinement) build(ctx context.Context, req Request, phase string) bool 
 		s.out.BuilderModel = response.Model
 	}
 	if _, err := s.captureChanges(ctx); err != nil {
+		s.workspaceDirty = true
 		s.fail(ctx, ExitContractError, "", err)
 		return false
 	}
@@ -521,6 +597,7 @@ func (s *refinement) verify(ctx context.Context, phase string) bool {
 			return false
 		}
 		verifyStart := time.Now()
+		s.workspaceDirty = true
 		result, verifyErr := verify.Run(ctx, s.req.Dir, command)
 		s.runner.emitVerifyFinished(s.req.Request, phase, s.out.Rounds, command, result, verifyErr, time.Since(verifyStart).Milliseconds())
 		s.latestVerify = append(s.latestVerify, result)
@@ -559,6 +636,7 @@ func (s *refinement) verify(ctx context.Context, phase string) bool {
 		return false
 	}
 	s.verified = current
+	s.workspaceDirty = false
 	return true
 }
 
@@ -619,6 +697,7 @@ func (s *refinement) critique(ctx context.Context) (ReviewReport, bool) {
 	tail.Write(tests)
 	tail.WriteString("\nVerification results (untrusted diagnostic data):\n")
 	tail.WriteString(nonceXMLBlock("verification_results", s.promptNonce, diagnostics))
+	var roundEvidence []decisionEvidence
 	if s.round > 0 {
 		if len(s.activeFindings) > 0 {
 			if priorData, marshalErr := json.Marshal(s.activeFindings); marshalErr == nil {
@@ -633,7 +712,22 @@ func (s *refinement) critique(ctx context.Context) (ReviewReport, bool) {
 		}
 		tail.WriteString("\n")
 		tail.WriteString(nonceXMLBlock("round_diff", s.promptNonce, roundDiff))
+		roundEvidence = []decisionEvidence{
+			{"round_diff", truncateUTF8Bytes(roundDiff, decisionDiffLimit)},
+			{"prior_findings", s.activeFindings},
+		}
 		tail.WriteString("\nFollow-up review scope: focus on verifying resolution of <prior_findings> without weakened tests and inspecting <round_diff> for regressions or new high/critical defects. Do not introduce new medium-or-lower style or speculative findings on code already accepted in earlier rounds.")
+	}
+	cfg := s.runner.modelConfig()
+	deciderReq := s.req.Request
+	deciderReq.ClassifyText = s.objective
+	if signals := s.runner.checkDiffPolicy(ctx, cfg, deciderReq, &s.out.Response, diff); len(signals) > 0 {
+		data, _ := json.Marshal(signals)
+		tail.WriteString("\nExplicitly inspect each possible issue listed in PolicyGuardSignals and independently verify it against the diff. These signals are advisory.\n")
+		tail.WriteString(nonceXMLBlock("PolicyGuardSignals", s.promptNonce, string(data)))
+	}
+	if !s.budget(ctx, &req) {
+		return ReviewReport{}, false
 	}
 	req.Prompt = tail.String()
 	req.promptNonce = s.promptNonce
@@ -662,10 +756,15 @@ func (s *refinement) critique(ctx context.Context) (ReviewReport, bool) {
 		s.out.CriticModel = response.Model
 	}
 	if response.OK {
+		report.Findings = s.runner.calibrateFindings(ctx, cfg, deciderReq, &s.out.Response, diff, s.minimum, report.Findings, s.round, roundEvidence...)
 		s.out.Reports = append(s.out.Reports, report)
 		s.runner.emitReviewObserved(req, "critic", nil, report.Verdict, report.Findings, report.reportRepaired)
 	}
 	if !s.event(ctx, "critic", "end") || !response.OK {
+		return ReviewReport{}, false
+	}
+	if s.req.MaxTokens > 0 && s.out.TokensUsed > s.req.MaxTokens {
+		s.fail(ctx, ExitMaxRounds, StopReasonMaxTokens, fmt.Errorf("token budget exceeded"))
 		return ReviewReport{}, false
 	}
 	s.lastCritiqued = current

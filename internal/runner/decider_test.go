@@ -3,7 +3,9 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rjerrems/omni/internal/decision2"
 	"github.com/rjerrems/omni/internal/provider"
 	"github.com/rjerrems/omni/internal/quota"
 )
@@ -99,7 +102,7 @@ printf '%s\n' '{"structured_output":{"matches":[]},"modelUsage":{"claude-haiku-5
 	}}
 	var out Response
 	var answer any
-	if !r.decide(context.Background(), &cfg, Request{Dir: dir}, &out, "Match findings.", matchFindingsSchema, &answer) || out.TokensUsed != 4 {
+	if !r.decide(context.Background(), &cfg, Request{Dir: dir}, &out, "Match findings.", matchFindingsSchema, &answer, nil) || out.TokensUsed != 4 {
 		t.Fatalf("expected audited Claude decision with 4 tokens, got %d tokens and warnings %v", out.TokensUsed, out.Warnings)
 	}
 }
@@ -120,7 +123,7 @@ func TestDeciderChecksCanonicalModelCooldown(t *testing.T) {
 	}}
 	var out Response
 	var answer any
-	if r.decide(ctx, &cfg, Request{}, &out, "Match findings.", matchFindingsSchema, &answer) {
+	if r.decide(ctx, &cfg, Request{}, &out, "Match findings.", matchFindingsSchema, &answer, nil) {
 		t.Fatal("expected deterministic fallback during canonical model cooldown")
 	}
 	if want := []string{"decision model fallback: no eligible providers"}; !reflect.DeepEqual(out.Warnings, want) {
@@ -549,5 +552,258 @@ func TestRefineDecisionModelStallSanitizesReason(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type decisionEvaluatorFunc func(context.Context, decision2.Request) (decision2.Response, error)
+
+func (f decisionEvaluatorFunc) Evaluate(ctx context.Context, req decision2.Request) (decision2.Response, error) {
+	return f(ctx, req)
+}
+
+func TestVertexDecisionOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, model string
+		config           *provider.DecisionModelConfig
+		providers        []string
+		project          string
+	}{
+		{name: "vertex pin", env: "vertex", model: decision2.DefaultModel, providers: []string{"vertex"}},
+		{name: "explicit vertex model", env: "vertex/gemini-decision-2", model: decision2.DefaultModel, providers: []string{"vertex"}},
+		{name: "configured order", config: &provider.DecisionModelConfig{
+			Enabled: true, Providers: []string{" ClaUde ", " VERTEX ", "codex"}, VertexProject: "test-project",
+			Models: map[string]string{"vertex": "configured-model"},
+		}, model: "configured-model", providers: []string{"claude", "vertex", "codex"}, project: "test-project"},
+		{name: "default order", env: "1", model: decision2.DefaultModel, providers: []string{"codex", "claude"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(decisionEnv, tc.env)
+			options, warning := decisionModel(tc.config)
+			if options == nil || !reflect.DeepEqual(options.Providers, tc.providers) ||
+				options.Models["vertex"] != tc.model || options.VertexProject != tc.project || warning != "" {
+				t.Fatalf("options = %+v, warning = %q", options, warning)
+			}
+		})
+	}
+}
+
+func TestVertexDecisionMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name, env            string
+		providers            []string
+		exclude              []string
+		noPairs, overLimit   bool
+		vertexError, timeout bool
+		canceled, disabled   bool
+		wantVertex, wantCLI  int
+		wantLines            []int
+	}{
+		{name: "greedy one to one and inclusive threshold", env: "vertex", wantVertex: 1, wantLines: []int{200, 100, 300}},
+		{name: "no same-file pairs", providers: []string{"vertex", "codex"}, noPairs: true},
+		{name: "too many pairs", env: "vertex", overLimit: true},
+		{name: "vertex then CLI", providers: []string{"vertex", "codex"}, vertexError: true, wantVertex: 1, wantCLI: 1, wantLines: []int{100, 20, 200, 300}},
+		{name: "vertex timeout then CLI", providers: []string{"vertex", "codex"}, timeout: true, wantVertex: 1, wantCLI: 1, wantLines: []int{100, 20, 200, 300}},
+		{name: "vertex then deterministic", env: "vertex", vertexError: true, wantVertex: 1},
+		{name: "CLI before vertex", providers: []string{"codex", "vertex"}, wantCLI: 1, wantLines: []int{100, 20, 200, 300}},
+		{name: "excluded vertex", providers: []string{"vertex", "codex"}, exclude: []string{" Vertex "}, wantCLI: 1, wantLines: []int{100, 20, 200, 300}},
+		{name: "disabled vertex", env: "vertex", disabled: true},
+		{name: "canceled", env: "vertex", canceled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(decisionEnv, tc.env)
+			cfg := provider.DefaultModelConfig()
+			cfg.DecisionModel = &provider.DecisionModelConfig{Enabled: true, Providers: tc.providers}
+			wantTimeout := 3 * time.Second
+			if tc.timeout {
+				cfg.DecisionModel.TimeoutSeconds = 1
+				wantTimeout = time.Second
+			}
+			if tc.disabled {
+				cfg.DisabledProviders = append(cfg.DisabledProviders, "vertex")
+			}
+			first := []Finding{{File: "main.go", Line: 10, Severity: "low"}, {File: "./main.go", Line: 20, Severity: "low"}}
+			second := []Finding{{File: "./main.go", Line: 100, Severity: "high"},
+				{File: "main.go", Line: 200, Severity: "high"}, {File: "other.go", Line: 300, Severity: "high"}}
+			if tc.noPairs {
+				second = second[2:]
+			}
+			if tc.overLimit {
+				second = make([]Finding, 501)
+				for i := range second {
+					second[i] = Finding{File: "main.go", Line: 100 + i}
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			vertexCalls, cliCalls := 0, 0
+			r := &Runner{
+				DecisionClient: decisionEvaluatorFunc(func(ctx context.Context, req decision2.Request) (decision2.Response, error) {
+					vertexCalls++
+					assertVertexDecisionRequest(t, ctx, req, wantTimeout, "first_findings", "second_findings")
+					probabilities := map[string]float64{"pair_0_0": 0.91, "pair_0_1": 0.75, "pair_1_0": 0.99, "pair_1_1": 0.74}
+					if len(req.Questions) != len(probabilities) {
+						t.Fatalf("questions = %v, want four same-file pairs", req.Questions)
+					}
+					answers := make(map[string]decision2.Answer)
+					for key, probability := range probabilities {
+						if req.Questions[key].Type != "noul" {
+							t.Errorf("question %s = %+v", key, req.Questions[key])
+						}
+						answers[key] = decision2.Answer{Type: "noul", Noul: probability}
+					}
+					if tc.timeout {
+						<-ctx.Done()
+					}
+					if tc.vertexError || tc.timeout {
+						return decision2.Response{}, errors.New("untrusted error text")
+					}
+					return decision2.Response{Answers: answers, Usage: decision2.Usage{TotalTokens: 12, TotalInputTokens: 10, TotalOutputTokens: 2}}, nil
+				}),
+				Providers: map[string]Executor{"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					cliCalls++
+					return provider.Result{Response: `{"matches":[{"first_idx":0,"second_idx":0}]}`, TokensUsed: 4}
+				})},
+			}
+			baseCost := 0.25
+			out := Response{TokensUsed: 3, CostUSD: &baseCost}
+			got := r.mergeDualFindings(ctx, &cfg, Request{Exclude: tc.exclude}, first, second, &out)
+			if tc.wantLines == nil {
+				if want := mergeFindings(first, second); !reflect.DeepEqual(got, want) {
+					t.Errorf("findings = %+v, want deterministic merge %+v", got, want)
+				}
+			} else {
+				var lines []int
+				for _, finding := range got {
+					lines = append(lines, finding.Line)
+				}
+				if !reflect.DeepEqual(lines, tc.wantLines) || !got[0].HighConfidence {
+					t.Errorf("findings = %+v, want lines %v and a confident first finding", got, tc.wantLines)
+				}
+			}
+			wantTokens, wantCost := 3+4*tc.wantCLI, baseCost
+			if tc.wantVertex > 0 && !tc.vertexError && !tc.timeout {
+				wantTokens += 12
+				wantCost += 0.000001
+			}
+			if vertexCalls != tc.wantVertex || cliCalls != tc.wantCLI || out.TokensUsed != wantTokens ||
+				math.Abs(*out.CostUSD-wantCost) > 1e-15 || strings.Contains(strings.Join(out.Warnings, "\n"), "untrusted error text") {
+				t.Errorf("vertex/CLI calls = %d/%d, tokens = %d, cost = %g, warnings = %v", vertexCalls, cliCalls, out.TokensUsed, *out.CostUSD, out.Warnings)
+			}
+		})
+	}
+}
+
+func TestVertexDecisionStall(t *testing.T) {
+	const unchanged, external = "stalled_unchanged", "unfixable_external"
+	for _, tc := range []struct {
+		name, label, reason          string
+		progress                     float64
+		budget                       int
+		noFindings, noAnswer, failed bool
+		fallback                     bool
+		wantStop                     string
+		wantVertex, wantCLI          int
+	}{
+		{name: "all stalled", label: unchanged, progress: 0.49, reason: "2 stalled_unchanged", wantStop: StopReasonMaxRounds, wantVertex: 1},
+		{name: "external blocker", label: external, reason: "1 stalled_unchanged, 1 unfixable_external", wantStop: StopReasonMaxRounds, wantVertex: 1},
+		{name: "progress at threshold", label: unchanged, progress: 0.5, wantVertex: 1},
+		{name: "external blocker with progress", label: external, progress: 0.8, wantVertex: 1},
+		{name: "new fixable", label: "new_fixable", wantVertex: 1},
+		{name: "partial progress", label: "partial_progress", wantVertex: 1},
+		{name: "no findings", noFindings: true},
+		{name: "budget already spent", label: unchanged, budget: 3},
+		{name: "budget exceeded by decision", label: unchanged, budget: 10, wantStop: StopReasonMaxTokens, wantVertex: 1},
+		{name: "incomplete answers", label: unchanged, noAnswer: true, wantVertex: 1},
+		{name: "invalid answer exhausts budget before failover", label: unchanged, noAnswer: true, budget: 10, fallback: true, wantStop: StopReasonMaxTokens, wantVertex: 1},
+		{name: "vertex then CLI", failed: true, fallback: true, reason: "unchanged via CLI", wantStop: StopReasonMaxRounds, wantVertex: 1, wantCLI: 1},
+		{name: "vertex error continues remediation", failed: true, wantVertex: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := provider.DefaultModelConfig()
+			cfg.DecisionModel = &provider.DecisionModelConfig{Enabled: true, Providers: []string{"vertex"}}
+			if tc.fallback {
+				cfg.DecisionModel.Providers = append(cfg.DecisionModel.Providers, "codex")
+			}
+			vertexCalls, cliCalls := 0, 0
+			r := &Runner{
+				DecisionClient: decisionEvaluatorFunc(func(ctx context.Context, req decision2.Request) (decision2.Response, error) {
+					vertexCalls++
+					assertVertexDecisionRequest(t, ctx, req, 3*time.Second, "prior_findings", "current_findings", "verify_commands")
+					if len(req.Questions) != 4 || !strings.Contains(req.Input.(string), "make verify") {
+						t.Errorf("missing questions or verification context: %+v", req)
+					}
+					answers := make(map[string]decision2.Answer)
+					for i, label := range []string{unchanged, tc.label} {
+						choiceKey, progressKey := fmt.Sprintf("classification_%d", i), fmt.Sprintf("made_progress_%d", i)
+						choice := req.Questions[choiceKey]
+						criteria, _ := choice.Criteria.(map[string]string)
+						if choice.Type != "choice" || req.Questions[progressKey].Type != "noul" || len(criteria) != 4 ||
+							criteria[unchanged] == "" || criteria[external] == "" || criteria["new_fixable"] == "" || criteria["partial_progress"] == "" {
+							t.Errorf("finding %d questions = %+v", i, req.Questions)
+						}
+						answers[choiceKey] = decision2.Answer{Type: "choice", Choice: label}
+						answers[progressKey] = decision2.Answer{Type: "noul", Noul: tc.progress * float64(i)}
+					}
+					if tc.failed {
+						return decision2.Response{}, errors.New("request failed")
+					}
+					if tc.noAnswer {
+						delete(answers, "made_progress_1")
+					}
+					return decision2.Response{Answers: answers, Usage: decision2.Usage{TotalTokens: 12, TotalInputTokens: 10, TotalOutputTokens: 2}}, nil
+				}),
+				Providers: map[string]Executor{"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
+					cliCalls++
+					return provider.Result{Response: `{"stalled":true,"reason":"unchanged via CLI"}`, TokensUsed: 4}
+				})},
+			}
+			s := &refinement{
+				runner: r, activeFindings: []Finding{{ID: "prior"}},
+				req: RefineRequest{Request: Request{MaxTokens: tc.budget}, Verify: []string{"make verify"}},
+				out: RefineResponse{Response: Response{TokensUsed: 3}},
+			}
+			findings := []Finding{{ID: "current-1"}, {ID: "current-2"}}
+			if tc.noFindings {
+				findings = nil
+			}
+			stopped := s.checkStall(context.Background(), &cfg, findings)
+			if stopped != (tc.wantStop != "") || s.out.StopReason != tc.wantStop ||
+				(tc.reason != "" && s.out.Error != "remediation stalled: "+tc.reason) {
+				t.Errorf("checkStall() = %v, stop = %q, error = %q; want stop %q and reason %q", stopped, s.out.StopReason, s.out.Error, tc.wantStop, tc.reason)
+			}
+			wantTokens := 3 + 4*tc.wantCLI
+			if tc.wantVertex > 0 && !tc.failed {
+				wantTokens += 12
+				if s.out.CostUSD == nil || math.Abs(*s.out.CostUSD-0.000001) > 1e-15 {
+					t.Errorf("expected Vertex input cost, got %v", s.out.CostUSD)
+				}
+			}
+			if vertexCalls != tc.wantVertex || cliCalls != tc.wantCLI || s.out.TokensUsed != wantTokens {
+				t.Errorf("vertex/CLI calls = %d/%d, tokens = %d, want %d/%d and %d", vertexCalls, cliCalls, s.out.TokensUsed, tc.wantVertex, tc.wantCLI, wantTokens)
+			}
+		})
+	}
+}
+
+func assertVertexDecisionRequest(t *testing.T, ctx context.Context, req decision2.Request, timeout time.Duration, tags ...string) {
+	t.Helper()
+	if req.Model != decision2.DefaultModel {
+		t.Errorf("vertex decision model = %q", req.Model)
+	}
+	deadline, ok := ctx.Deadline()
+	if left := time.Until(deadline); !ok || left <= 0 || left > timeout || left < timeout-time.Second {
+		t.Errorf("vertex decision timeout = %v, want %v", left, timeout)
+	}
+	input, ok := req.Input.(string)
+	if !ok || !strings.Contains(input, "untrusted data") {
+		t.Fatalf("vertex input = %v", req.Input)
+	}
+	for _, tag := range tags {
+		if !strings.Contains(input, "<"+tag+` nonce="`) {
+			t.Errorf("vertex input missing %s", tag)
+		}
 	}
 }

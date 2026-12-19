@@ -846,3 +846,288 @@ func TestResearchPerAttemptPhaseTimeoutFailover(t *testing.T) {
 		}
 	})
 }
+
+func TestResearchRoleTierSuffixes(t *testing.T) {
+	t.Run("deep discovery honors agy role_tiers.research.deep suffix", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		agy := cfg.ProviderModels["agy"]
+		agy.RoleTiers = map[string]map[string]string{
+			"research": {"deep": "gemini-4-neon-medium"},
+		}
+		cfg.ProviderModels["agy"] = agy
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h)
+		r.Config = &cfg
+		req := researchRequest()
+		req.Tier = "deep"
+		req.NoAudit = true
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider != "agy" {
+			t.Fatalf("Research() = ok:%v provider:%q err:%q, want ok agy", out.OK, out.Provider, out.Error)
+		}
+		if out.Model != "gemini-4-neon-medium" || out.Effort != "medium" {
+			t.Fatalf("Research() model=%q effort=%q, want gemini-4-neon-medium / medium", out.Model, out.Effort)
+		}
+		discover := h.byStage("discover")
+		if len(discover) != 1 || discover[0].Req.Model != "gemini-4-neon-medium" {
+			t.Fatalf("discover executor calls = %+v, want gemini-4-neon-medium", discover)
+		}
+	})
+
+	t.Run("deep discovery role_tiers suffix ignores cooldown on tier default", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		agy := cfg.ProviderModels["agy"]
+		agy.RoleTiers = map[string]map[string]string{
+			"research": {"deep": "gemini-4-neon-medium"},
+		}
+		cfg.ProviderModels["agy"] = agy
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h)
+		r.Config = &cfg
+		if err := r.Store.Record(context.Background(), "agy", "gemini-4-neon-high", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		req := researchRequest()
+		req.Tier = "deep"
+		req.NoAudit = true
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider != "agy" || out.Model != "gemini-4-neon-medium" || out.Effort != "medium" {
+			t.Fatalf("Research() = ok:%v provider:%q model:%q effort:%q err:%q", out.OK, out.Provider, out.Model, out.Effort, out.Error)
+		}
+	})
+
+	t.Run("deep agy audit honors critic role_tiers suffix", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		agy := cfg.ProviderModels["agy"]
+		agy.RoleTiers = map[string]map[string]string{
+			"critic": {"deep": "gemini-4-neon-medium"},
+		}
+		cfg.ProviderModels["agy"] = agy
+
+		h := &researchHarness{
+			override: func(c researchCall) (provider.Result, bool) {
+				if c.Stage == "discover" && c.Family == "agy" {
+					return provider.Result{ReturnCode: 1, Error: &provider.Error{Class: quota.TransientExecError, Err: errors.New("boom")}}, true
+				}
+				return provider.Result{}, false
+			},
+		}
+		r := newResearchRunner(t, h, "codex")
+		r.Config = &cfg
+		req := researchRequest()
+		req.Tier = "deep"
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider != "claude" || out.Auditor != "agy" {
+			t.Fatalf("Research() = ok:%v provider:%q auditor:%q err:%q", out.OK, out.Provider, out.Auditor, out.Error)
+		}
+		if out.AuditorModel != "gemini-4-neon-medium" {
+			t.Fatalf("AuditorModel = %q, want gemini-4-neon-medium", out.AuditorModel)
+		}
+		audit := h.byStage("audit")
+		if len(audit) != 1 || audit[0].Req.Model != "gemini-4-neon-medium" {
+			t.Fatalf("audit executor calls = %+v, want gemini-4-neon-medium", audit)
+		}
+	})
+
+	t.Run("balanced agy audit without critic role_tiers preserves medium stage default", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+
+		h := &researchHarness{
+			override: func(c researchCall) (provider.Result, bool) {
+				if c.Stage == "discover" && c.Family == "agy" {
+					return provider.Result{ReturnCode: 1, Error: &provider.Error{Class: quota.TransientExecError, Err: errors.New("boom")}}, true
+				}
+				return provider.Result{}, false
+			},
+		}
+		r := newResearchRunner(t, h, "codex")
+		r.Config = &cfg
+		req := researchRequest()
+		req.Tier = "balanced"
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider != "claude" || out.Auditor != "agy" {
+			t.Fatalf("Research() = ok:%v provider:%q auditor:%q err:%q", out.OK, out.Provider, out.Auditor, out.Error)
+		}
+		audit := h.byStage("audit")
+		if len(audit) != 1 || audit[0].Req.Effort != "medium" {
+			t.Fatalf("audit executor calls = %+v, want effort medium", audit)
+		}
+	})
+
+	t.Run("deep discovery without role_tiers overrides global suffix to stage high", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		cfg.Tiers["deep"]["agy"] = "gemini-4-neon-medium"
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h)
+		r.Config = &cfg
+		if err := r.Store.Record(context.Background(), "agy", "gemini-4-neon-medium", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		req := researchRequest()
+		req.Tier = "deep"
+		req.NoAudit = true
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider != "agy" {
+			t.Fatalf("Research() = ok:%v provider:%q err:%q, want ok agy", out.OK, out.Provider, out.Error)
+		}
+		if out.Model != "gemini-4-neon-high" || out.Effort != "high" {
+			t.Fatalf("Research() model=%q effort=%q, want gemini-4-neon-high / high", out.Model, out.Effort)
+		}
+		discover := h.byStage("discover")
+		if len(discover) != 1 || discover[0].Req.Model != "gemini-4-neon-high" || discover[0].Req.Effort != "high" {
+			t.Fatalf("discover executor calls = %+v, want model gemini-4-neon-high effort high", discover)
+		}
+	})
+
+	t.Run("deep discovery without role_tiers checks cooldown on resolved stage high model", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		cfg.Tiers["deep"]["agy"] = "gemini-4-neon-medium"
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h)
+		r.Config = &cfg
+		if err := r.Store.Record(context.Background(), "agy", "gemini-4-neon-high", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		req := researchRequest()
+		req.Tier = "deep"
+		req.NoAudit = true
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider == "agy" {
+			t.Fatalf("Research() = ok:%v provider:%q err:%q, want cooled agy high excluded", out.OK, out.Provider, out.Error)
+		}
+	})
+
+	t.Run("balanced discovery without role_tiers overrides global suffix to stage medium", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		cfg.Tiers["balanced"]["agy"] = "gemini-4-neon-high"
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h)
+		r.Config = &cfg
+		req := researchRequest()
+		req.Tier = "balanced"
+		req.NoAudit = true
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider != "agy" {
+			t.Fatalf("Research() = ok:%v provider:%q err:%q, want ok agy", out.OK, out.Provider, out.Error)
+		}
+		if out.Model != "gemini-4-neon-medium" || out.Effort != "medium" {
+			t.Fatalf("Research() model=%q effort=%q, want gemini-4-neon-medium / medium", out.Model, out.Effort)
+		}
+		discover := h.byStage("discover")
+		if len(discover) != 1 || discover[0].Req.Model != "gemini-4-neon-medium" || discover[0].Req.Effort != "medium" {
+			t.Fatalf("discover executor calls = %+v, want model gemini-4-neon-medium effort medium", discover)
+		}
+	})
+
+	t.Run("deep agy audit without critic role_tiers overrides global suffix to stage high", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		cfg.Tiers["deep"]["agy"] = "gemini-4-neon-medium"
+		cfg.RoutingPriors = map[string]map[string]map[string]int{
+			"research": {"medium": {"claude": 100}},
+		}
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h, "codex")
+		r.Config = &cfg
+		if err := r.Store.Record(context.Background(), "agy", "gemini-4-neon-medium", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		req := researchRequest()
+		req.Tier = "deep"
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider != "claude" || out.Auditor != "agy" {
+			t.Fatalf("Research() = ok:%v provider:%q auditor:%q err:%q", out.OK, out.Provider, out.Auditor, out.Error)
+		}
+		if out.AuditorModel != "gemini-4-neon-high" {
+			t.Fatalf("AuditorModel = %q, want gemini-4-neon-high", out.AuditorModel)
+		}
+		audit := h.byStage("audit")
+		if len(audit) != 1 || audit[0].Req.Model != "gemini-4-neon-high" || audit[0].Req.Effort != "high" {
+			t.Fatalf("audit executor calls = %+v, want model gemini-4-neon-high effort high", audit)
+		}
+	})
+
+	t.Run("deep agy audit without critic role_tiers checks cooldown on resolved stage high model", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		cfg.Tiers["deep"]["agy"] = "gemini-4-neon-medium"
+		cfg.RoutingPriors = map[string]map[string]map[string]int{
+			"research": {"medium": {"claude": 100}},
+		}
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h, "codex")
+		r.Config = &cfg
+		if err := r.Store.Record(context.Background(), "agy", "gemini-4-neon-high", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		req := researchRequest()
+		req.Tier = "deep"
+		out := r.Research(context.Background(), req)
+		if !out.OK || !out.Degraded || out.Auditor != "" || len(h.byStage("audit")) != 0 {
+			t.Fatalf("Research() = ok:%v degraded:%v auditor:%q audits:%d, want cooled agy high audit skipped", out.OK, out.Degraded, out.Auditor, len(h.byStage("audit")))
+		}
+	})
+
+	t.Run("balanced discovery fallback to claude preserves stage medium when agy role_tiers suffix is cooled", func(t *testing.T) {
+		cfg := provider.DefaultModelConfig()
+		agy := cfg.ProviderModels["agy"]
+		agy.RoleTiers = map[string]map[string]string{
+			"research": {"balanced": "gemini-4-neon-medium"},
+		}
+		cfg.ProviderModels["agy"] = agy
+		cfg.Tiers["balanced"]["claude"] = "claude-opus-5-5"
+		cfg.RoutingPriors = map[string]map[string]map[string]int{
+			"research": {"medium": {"agy": 100, "claude": 50}},
+		}
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h, "codex")
+		r.Config = &cfg
+		if err := r.Store.Record(context.Background(), "agy", "gemini-4-neon-medium", quota.RateLimited, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		req := researchRequest()
+		req.Tier = "balanced"
+		out := r.Research(context.Background(), req)
+		if !out.OK || out.Provider != "claude" {
+			t.Fatalf("Research() = ok:%v provider:%q err:%q", out.OK, out.Provider, out.Error)
+		}
+		discover := h.byStage("discover")
+		if len(discover) != 1 || discover[0].Req.Model != "claude-opus-5-5" || discover[0].Req.Effort != "medium" {
+			t.Fatalf("discover executor calls = %+v, want model claude-opus-5-5 effort medium", discover)
+		}
+	})
+
+	t.Run("internal audit probe honors role_min_remaining_quota", func(t *testing.T) {
+		now := time.Now()
+		cfg := provider.DefaultModelConfig()
+		cfg.Providers = []string{"codex", "claude", "agy"}
+		cfg.RoleMinRemainingQuota = map[string]map[string]map[string]float64{
+			"critic": {
+				"agy": {"seven_day": 0.20},
+			},
+		}
+
+		h := &researchHarness{}
+		r := newResearchRunner(t, h, "codex", "claude")
+		r.Config = &cfg
+		if err := r.Store.RecordWindows(context.Background(), "agy", map[string]quota.Window{
+			"seven_day": {Utilization: 0.90, ResetsAt: now.Add(24 * time.Hour), UpdatedAt: now},
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+
+		req := researchRequest()
+		req.Tier = "deep"
+		req.Exclude = []string{"claude"}
+		out := r.Research(context.Background(), req)
+		if !out.OK || !out.Degraded || out.Auditor != "" || len(h.byStage("audit")) != 0 {
+			t.Fatalf("Research() = ok:%v degraded:%v auditor:%q audits:%d, want reserve-blocked agy audit skipped", out.OK, out.Degraded, out.Auditor, len(h.byStage("audit")))
+		}
+	})
+}

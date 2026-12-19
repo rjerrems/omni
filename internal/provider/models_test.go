@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1279,11 +1280,18 @@ func TestDecisionModelConfigLoadValidateAndDeepCopy(t *testing.T) {
 		name    string
 		config  string
 		wantErr string
+		want    *DecisionModelConfig
 	}{
-		{"valid", `{"enabled":true,"providers":[" CoDeX ","agy"],"models":{" CLAUDE ":"claude-haiku-5-5"},"timeout_seconds":7}`, ""},
-		{"negative timeout", `{"timeout_seconds":-1}`, "decision_model.timeout_seconds"},
-		{"unknown provider", `{"providers":["unknown"]}`, "decision_model.providers"},
-		{"unknown model key", `{"models":{"unknown":"lite"}}`, "decision_model.models"},
+		{name: "valid", config: `{"enabled":true,"providers":[" CoDeX ","agy"],"models":{" CLAUDE ":"claude-haiku-5-5"},"timeout_seconds":7}`,
+			want: &DecisionModelConfig{Enabled: true, Providers: []string{" CoDeX ", "agy"},
+				Models: map[string]string{" CLAUDE ": "claude-haiku-5-5"}, TimeoutSeconds: 7}},
+		{name: "vertex", config: `{"enabled":true,"providers":[" Vertex ","codex"],"models":{" VERTEX ":"gemini-decision-2"," CLAUDE ":"claude-haiku-5-5"},"vertex_project":"test-project"}`,
+			want: &DecisionModelConfig{Enabled: true, Providers: []string{" Vertex ", "codex"}, VertexProject: "test-project",
+				Models: map[string]string{" VERTEX ": "gemini-decision-2", " CLAUDE ": "claude-haiku-5-5"}}},
+		{name: "negative timeout", config: `{"timeout_seconds":-1}`, wantErr: "decision_model.timeout_seconds"},
+		{name: "invalid vertex project on load", config: `{"vertex_project":".."}`, wantErr: "decision_model.vertex_project"},
+		{name: "unknown provider", config: `{"providers":["unknown"]}`, wantErr: "decision_model.providers"},
+		{name: "unknown model key", config: `{"models":{"unknown":"lite"}}`, wantErr: "decision_model.models"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "models.json")
@@ -1300,19 +1308,341 @@ func TestDecisionModelConfigLoadValidateAndDeepCopy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := &DecisionModelConfig{
-				Enabled: true, Providers: []string{" CoDeX ", "agy"},
-				Models: map[string]string{" CLAUDE ": "claude-haiku-5-5"}, TimeoutSeconds: 7,
-			}
+			want := tc.want
 			if !reflect.DeepEqual(cfg.DecisionModel, want) {
 				t.Fatalf("decision config = %+v, want %+v", cfg.DecisionModel, want)
 			}
 			copied := deepCopyConfig(cfg)
 			copied.DecisionModel.Enabled = false
+			copied.DecisionModel.VertexProject = "other-project"
 			copied.DecisionModel.Providers[0] = "claude"
 			copied.DecisionModel.Models[" CLAUDE "] = "changed"
 			if !reflect.DeepEqual(cfg.DecisionModel, want) {
 				t.Fatalf("copy mutated original decision config: %+v", cfg.DecisionModel)
+			}
+		})
+	}
+}
+
+func TestDecisionModelConfigVertexProject(t *testing.T) {
+	for _, tc := range []struct {
+		project string
+		valid   bool
+	}{
+		{"", true},
+		{"test-project", true},
+		{"123456789", true},
+		{"example.com:test-project", true},
+		{".", false},
+		{"..", false},
+		{"path/project", false},
+		{"test project", false},
+		{" test-project ", false},
+		{"test_project", false},
+		{"example..com:test-project", false},
+		{"123-prod", false},
+		{"example.com:123-prod", false},
+	} {
+		t.Run(tc.project, func(t *testing.T) {
+			cfg := DecisionModelConfig{VertexProject: tc.project}
+			err := cfg.Validate()
+			if (err == nil) != tc.valid || (err != nil && !strings.Contains(err.Error(), "decision_model.vertex_project")) {
+				t.Errorf("Validate() = %v, want valid = %v", err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestRoleMinRemainingQuotaLoadValidateAndDeepCopy(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  string
+		want    map[string]map[string]map[string]float64
+		wantErr bool
+	}{
+		{
+			name:   "valid normalized roles providers and windows",
+			config: `{"role_min_remaining_quota": {"builder": {" CLAUDE ": {" Seven_Day ": 0.20}}, " Reviewer ": {"CODEX": {"five_hour": 1.0}}}}`,
+			want: map[string]map[string]map[string]float64{
+				"builder": {"claude": {"seven_day": 0.20}},
+				"review":  {"codex": {"five_hour": 1.0}},
+			},
+		},
+		{
+			name:    "unknown role rejected",
+			config:  `{"role_min_remaining_quota": {"unknown": {"claude": {"seven_day": 0.20}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "runner alias rejected",
+			config:  `{"role_min_remaining_quota": {"runner": {"claude": {"seven_day": 0.20}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "empty role rejected",
+			config:  `{"role_min_remaining_quota": {"": {"claude": {"seven_day": 0.20}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "duplicate normalized role alias rejected",
+			config:  `{"role_min_remaining_quota": {"review": {"claude": {"seven_day": 0.2}}, "reviewer": {"codex": {"seven_day": 0.3}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "unknown provider rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"bogus": {"seven_day": 0.20}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "empty provider rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"": {"seven_day": 0.20}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "duplicate normalized provider rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": 0.2}, " CLAUDE ": {"five_hour": 0.3}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "empty window rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"  ": 0.20}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "duplicate normalized window rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": 0.2, " SEVEN_DAY ": 0.3}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "repeated identical role key rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": 0.2}}, "builder": {"codex": {"seven_day": 0.3}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "repeated top-level quota field rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": 0.2}}}, "role_min_remaining_quota": {"critic": {"codex": {"seven_day": 0.1}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "repeated top-level quota field with normalized role collision rejected",
+			config:  `{"role_min_remaining_quota": {"review": {"claude": {"seven_day": 0.2}}}, "role_min_remaining_quota": {"reviewer": {"codex": {"seven_day": 0.1}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "repeated top-level quota field after null rejected",
+			config:  `{"role_min_remaining_quota": null, "role_min_remaining_quota": {"builder": {"claude": {"seven_day": 0.2}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "repeated identical provider key rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": 0.2}, "claude": {"five_hour": 0.3}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "repeated identical window key rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": 0.20, "seven_day": 0.05}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "zero threshold rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": 0}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "negative threshold rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": -0.1}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "threshold above 1 rejected",
+			config:  `{"role_min_remaining_quota": {"builder": {"claude": {"seven_day": 1.01}}}}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "models.json")
+			if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadModelConfig(path)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("LoadModelConfig() = %+v, want error", cfg.RoleMinRemainingQuota)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadModelConfig() error = %v", err)
+			}
+			if !reflect.DeepEqual(cfg.RoleMinRemainingQuota, tc.want) {
+				t.Fatalf("RoleMinRemainingQuota = %#v, want %#v", cfg.RoleMinRemainingQuota, tc.want)
+			}
+			got := cfg.RoleMinRemainingQuotas("reviewer", " CoDeX ")
+			if !reflect.DeepEqual(got, map[string]float64{"five_hour": 1.0}) {
+				t.Fatalf("RoleMinRemainingQuotas(reviewer, codex) = %#v", got)
+			}
+			if got := cfg.RoleMinRemainingQuotas("critic", "claude"); got != nil {
+				t.Fatalf("RoleMinRemainingQuotas(critic, claude) = %#v, want nil", got)
+			}
+
+			cloned := deepCopyConfig(cfg)
+			cloned.RoleMinRemainingQuota["builder"]["claude"]["seven_day"] = 0.99
+			if cfg.RoleMinRemainingQuota["builder"]["claude"]["seven_day"] != 0.20 {
+				t.Fatalf("deepCopyConfig mutated original RoleMinRemainingQuota: %#v", cfg.RoleMinRemainingQuota)
+			}
+		})
+	}
+}
+
+func TestRoleMinRemainingQuotaDirectValidationAndLookup(t *testing.T) {
+	t.Run("case-insensitive and role-alias lookup on direct struct", func(t *testing.T) {
+		cfg := DefaultModelConfig()
+		cfg.RoleMinRemainingQuota = map[string]map[string]map[string]float64{
+			" Reviewer ": {
+				" CLAUDE ": {"seven_day": 0.25},
+			},
+		}
+		if err := validateConfig(cfg); err != nil {
+			t.Fatalf("validateConfig() error = %v", err)
+		}
+		got := cfg.RoleMinRemainingQuotas("review", "claude")
+		if !reflect.DeepEqual(got, map[string]float64{"seven_day": 0.25}) {
+			t.Fatalf("RoleMinRemainingQuotas = %#v", got)
+		}
+	})
+
+	t.Run("validateConfig rejects NaN and Inf and duplicates", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			quota map[string]map[string]map[string]float64
+		}{
+			{
+				name:  "NaN",
+				quota: map[string]map[string]map[string]float64{"builder": {"claude": {"seven_day": math.NaN()}}},
+			},
+			{
+				name:  "+Inf",
+				quota: map[string]map[string]map[string]float64{"builder": {"claude": {"seven_day": math.Inf(1)}}},
+			},
+			{
+				name:  "duplicate normalized role",
+				quota: map[string]map[string]map[string]float64{"review": {"claude": {"seven_day": 0.2}}, "reviewer": {"claude": {"seven_day": 0.2}}},
+			},
+			{
+				name:  "duplicate normalized provider",
+				quota: map[string]map[string]map[string]float64{"builder": {"claude": {"seven_day": 0.2}, " CLAUDE ": {"seven_day": 0.2}}},
+			},
+			{
+				name:  "duplicate normalized window",
+				quota: map[string]map[string]map[string]float64{"builder": {"claude": {"seven_day": 0.2, " SEVEN_DAY ": 0.3}}},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := DefaultModelConfig()
+				cfg.RoleMinRemainingQuota = tc.quota
+				if err := validateConfig(cfg); err == nil {
+					t.Fatalf("validateConfig() = nil, want error for %s", tc.name)
+				}
+			})
+		}
+	})
+}
+
+func TestModelEffortSuffix(t *testing.T) {
+	tests := []struct {
+		model string
+		want  string
+	}{
+		{"gemini-4-neon-low", "low"},
+		{"gemini-4-neon-medium", "medium"},
+		{"gemini-4-neon-high", "high"},
+		{"gemini-4-neon-xhigh", "xhigh"},
+		{"  GEMINI-4-NEON-XHIGH  ", "xhigh"},
+		{"gemini-4-neon", ""},
+		{"claude-opus-5-5", ""},
+		{"", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.model, func(t *testing.T) {
+			if got := ModelEffortSuffix(tc.model); got != tc.want {
+				t.Errorf("ModelEffortSuffix(%q) = %q, want %q", tc.model, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRoleTierModel(t *testing.T) {
+	cfg := ModelConfig{
+		Tiers: map[string]map[string]string{
+			"deep":     {"agy": "global-deep-model"},
+			"balanced": {"agy": "global-balanced-model"},
+		},
+		ProviderModels: map[string]ProviderModelConfig{
+			"agy": {
+				DefaultModel: "default-model",
+				RoleTiers: map[string]map[string]string{
+					"builder":  {"deep": "gemini-4-neon-medium"},
+					"Reviewer": {"Balanced": "gemini-4-neon-medium"},
+					"dual":     {"deep": "gemini-4-neon-xhigh"},
+				},
+			},
+		},
+	}
+	for _, tc := range []struct {
+		name, role, tier, prov, want string
+		wantOK                       bool
+	}{
+		{"builder deep", "builder", "deep", "agy", "gemini-4-neon-medium", true},
+		{"reviewer alias balanced", "review", "balanced", "agy", "gemini-4-neon-medium", true},
+		{"dual deep", "dual", "deep", "agy", "gemini-4-neon-xhigh", true},
+		{"no global tier fallback", "research", "deep", "agy", "", false},
+		{"no default fallback", "builder", "fast", "agy", "", false},
+		{"empty role", "", "deep", "agy", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := cfg.RoleTierModel(tc.role, tc.tier, tc.prov)
+			if got != tc.want || ok != tc.wantOK {
+				t.Errorf("RoleTierModel(%q, %q, %q) = (%q, %t), want (%q, %t)", tc.role, tc.tier, tc.prov, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestRoleTierEffort(t *testing.T) {
+	cfg := DefaultModelConfig()
+	agy := cfg.ProviderModels["agy"]
+	agy.RoleTiers = map[string]map[string]string{
+		"builder": {"deep": "gemini-4-neon-medium", "fast": "gemini-4-hydrogen-low"},
+		"review":  {"balanced": "gemini-4-neon-medium"},
+		"dual":    {"deep": "gemini-4-neon-xhigh"},
+	}
+	cfg.ProviderModels["agy"] = agy
+
+	tests := []struct {
+		name           string
+		cfg            *ModelConfig
+		role           string
+		tier           string
+		prov           string
+		rawModel       string
+		canonicalModel string
+		want           string
+	}{
+		{"dual deep xhigh", &cfg, "dual", "deep", "agy", "", "gemini-4-neon-xhigh", "xhigh"},
+		{"builder deep medium", &cfg, "builder", "deep", "agy", "", "gemini-4-neon-medium", "medium"},
+		{"review balanced medium", &cfg, "review", "balanced", "agy", "", "gemini-4-neon-medium", "medium"},
+		{"builder fast low", &cfg, "builder", "fast", "agy", "", "gemini-4-hydrogen-low", "low"},
+		{"explicit rawModel falls back to DefaultTierEffort", &cfg, "builder", "deep", "agy", "hydrogen", "gemini-4-hydrogen-high", "high"},
+		{"non-role-tier provider falls back to DefaultTierEffort", &cfg, "builder", "deep", "codex", "", "gpt-6.3-astra", "high"},
+		{"nil cfg falls back to DefaultTierEffort", nil, "builder", "deep", "agy", "", "gemini-4-neon-medium", "high"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RoleTierEffort(tc.cfg, tc.role, tc.tier, tc.prov, tc.rawModel, tc.canonicalModel); got != tc.want {
+				t.Errorf("RoleTierEffort() = %q, want %q", got, tc.want)
 			}
 		})
 	}

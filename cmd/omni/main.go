@@ -104,6 +104,12 @@ Commands:
   version   Print the omni version
 
 Use omni <command> --help for options. Prompts may be piped on stdin.
+Set OMNI_DECISION_MODEL=vertex or include "vertex" in an enabled decision_model.providers list to enable Vertex AI semantic decisions across run, dual, review, refine, and research.
+The Vertex decision model sends bounded prompt, diff, finding, and output excerpts and sends full --verify command strings during refine stall detection. Do not embed secrets or tokens inline in --verify commands.
+Configure the Vertex AI project via decision_model.vertex_project, VERTEX_DECISION_PROJECT, GOOGLE_CLOUD_PROJECT, or GCLOUD_PROJECT. Project IDs must start with a lowercase letter. Numeric project numbers are accepted.
+
+The separate omni-eval -semantic-judge opt-in (OMNI_EVAL_SEMANTIC_JUDGE) sends T3 defect metadata (IDs, file names, keywords, and descriptions) and truncated eligible findings to Vertex AI.
+It also sends T5 task prompts, reports, and full checklist criteria, including must_match and must_not_match patterns.
 `
 
 // validateResearchFlags rejects options that research does not support.

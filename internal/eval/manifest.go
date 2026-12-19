@@ -28,6 +28,7 @@ type ExpectedDefect struct {
 	ID          string   `json:"id"`
 	File        string   `json:"file"`
 	Keywords    []string `json:"keywords"`
+	Description string   `json:"description,omitempty"`
 	MinSeverity string   `json:"min_severity,omitempty"`
 }
 

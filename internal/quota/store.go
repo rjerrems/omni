@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,10 +31,27 @@ type Affinity struct {
 	Until time.Time `json:"until"`
 }
 
-// State holds the persisted cooldown entries and prefix affinities.
+// Window records a provider's observed utilization for a rate-limit window.
+type Window struct {
+	Utilization float64   `json:"utilization"`
+	ResetsAt    time.Time `json:"resets_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Status      string    `json:"status,omitempty"`
+}
+
+func (w Window) validAt(now time.Time) bool {
+	return w.ResetsAt.After(now) && w.Utilization >= 0 && !math.IsNaN(w.Utilization) && !math.IsInf(w.Utilization, 0)
+}
+
+func normalizeWindowKey(key string) string {
+	return strings.ToLower(strings.TrimSpace(key))
+}
+
+// State holds the persisted cooldown entries, prefix affinities, and rate-limit windows.
 type State struct {
-	Entries  map[string]Entry    `json:"entries"`
-	Prefixes map[string]Affinity `json:"prefixes"`
+	Entries  map[string]Entry             `json:"entries"`
+	Prefixes map[string]Affinity          `json:"prefixes"`
+	Windows  map[string]map[string]Window `json:"windows,omitempty"`
 }
 
 // Transition describes a circuit state change observed while mutating the store.
@@ -232,7 +251,7 @@ func (s *Store) Snapshot(ctx context.Context) (state State, err error) {
 	return state, nil
 }
 
-// Reset clears all cooldown entries and prefix affinities in the store.
+// Reset clears all cooldown entries, prefix affinities, and rate-limit windows in the store.
 func (s *Store) Reset(ctx context.Context) error {
 	var ts []Transition
 	_, err := s.transaction(ctx, func(state *State) error {
@@ -248,11 +267,69 @@ func (s *Store) Reset(ctx context.Context) error {
 		}
 		state.Entries = map[string]Entry{}
 		state.Prefixes = map[string]Affinity{}
+		state.Windows = nil
 		return nil
 	})
 	if err == nil {
 		s.emit(ts)
 	}
+	return err
+}
+
+// RecordWindows stores current observations and prunes expired windows for provider.
+func (s *Store) RecordWindows(ctx context.Context, provider string, windows map[string]Window, now time.Time) error {
+	if err := s.validatePath(); err != nil {
+		return err
+	}
+	provider = normalizeWindowKey(provider)
+	if provider == "" {
+		return nil
+	}
+	valid := make(map[string]Window)
+	for name, w := range windows {
+		name = normalizeWindowKey(name)
+		if name != "" && w.validAt(now) {
+			w.UpdatedAt = now
+			w.ResetsAt = w.ResetsAt.UTC()
+			valid[name] = w
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	_, err := s.transaction(ctx, func(state *State) error {
+		if state.Windows == nil {
+			state.Windows = make(map[string]map[string]Window)
+		}
+		existing := state.Windows[provider]
+		if existing == nil {
+			existing = make(map[string]Window)
+			state.Windows[provider] = existing
+		}
+		for name, w := range existing {
+			if !w.ResetsAt.After(now) {
+				delete(existing, name)
+			}
+		}
+		for name, w := range valid {
+			if previous, ok := existing[name]; ok {
+				if previous.UpdatedAt.After(now) ||
+					(previous.Utilization > w.Utilization && !w.ResetsAt.After(previous.ResetsAt)) {
+					continue
+				}
+			}
+			existing[name] = w
+		}
+		for key, windows := range state.Windows {
+			if len(windows) == 0 {
+				delete(state.Windows, key)
+			}
+		}
+		if len(state.Windows) == 0 {
+			state.Windows = nil
+		}
+		return nil
+	})
 	return err
 }
 
@@ -347,8 +424,17 @@ func (s State) Blocked(provider, model string, now time.Time) bool {
 	return s.Entries[provider+"/*"].Until.After(now) || s.Entries[provider+"/"+model].Until.After(now)
 }
 
+// WindowUtilization returns the observed utilization of an unexpired window.
+func (s State) WindowUtilization(provider, windowName string, now time.Time) (float64, bool) {
+	w, ok := s.Windows[normalizeWindowKey(provider)][normalizeWindowKey(windowName)]
+	if !ok || !w.validAt(now) {
+		return 0, false
+	}
+	return w.Utilization, true
+}
+
 // WithActive returns a copy of s with each entry's Active field populated
-// relative to now.
+// relative to now and only valid, unexpired windows.
 func (s State) WithActive(now time.Time) State {
 	out := State{
 		Entries:  make(map[string]Entry, len(s.Entries)),
@@ -360,6 +446,21 @@ func (s State) WithActive(now time.Time) State {
 	}
 	for k, p := range s.Prefixes {
 		out.Prefixes[k] = p
+	}
+	for provider, windows := range s.Windows {
+		active := make(map[string]Window)
+		for name, w := range windows {
+			if w.validAt(now) {
+				active[name] = w
+			}
+		}
+		if len(active) == 0 {
+			continue
+		}
+		if out.Windows == nil {
+			out.Windows = make(map[string]map[string]Window, len(s.Windows))
+		}
+		out.Windows[provider] = active
 	}
 	return out
 }

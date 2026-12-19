@@ -14,7 +14,9 @@ type Task struct {
 	// Complexity is the estimated prompt complexity (simple, medium, or complex).
 	Complexity string `json:"complexity"`
 	// Archetype is the routing archetype (A, B, or C).
-	Archetype string `json:"archetype"`
+	Archetype    string `json:"archetype"`
+	RiskTier     string `json:"risk_tier,omitempty"`
+	NeedsLiveWeb bool   `json:"needs_live_web,omitempty"`
 	// PrefixHash is the SHA-256 hex digest of the first 4096 bytes for cache affinity.
 	PrefixHash string `json:"prefix_hash"`
 	// LegacyPrefixHash is the unprefixed SHA-256 hex digest of deliveredPrompt[:4096]

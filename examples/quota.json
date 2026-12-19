@@ -16,5 +16,21 @@
       "model": "claude-sonnet-5-5",
       "until": "2026-12-11T14:05:00Z"
     }
+  },
+  "windows": {
+    "claude": {
+      "five_hour": {
+        "utilization": 0.42,
+        "resets_at": "2026-12-11T18:00:00Z",
+        "updated_at": "2026-12-11T14:00:00Z",
+        "status": "allowed"
+      },
+      "seven_day": {
+        "utilization": 0.85,
+        "resets_at": "2026-12-17T00:00:00Z",
+        "updated_at": "2026-12-11T14:00:00Z",
+        "status": "allowed"
+      }
+    }
   }
 }

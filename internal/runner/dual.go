@@ -137,8 +137,10 @@ func (r *Runner) Dual(ctx context.Context, request DualRequest) (result DualResp
 	req.Exclude = append(append([]string{}, req.Exclude...), cfg.ExcludedForRole("dual")...)
 	routing := req
 	routing.NoFallback = false
-	route, err := r.Route(ctx, routing)
+	var routeUsage Response
+	route, err := r.route(ctx, routing, &routeUsage)
 	if err != nil || len(route.Candidates) < 2 {
+		result.TotalTokens, result.TokensUsed = routeUsage.TokensUsed, routeUsage.TokensUsed
 		if err == nil {
 			err = &router.UnavailableError{}
 		}
@@ -151,7 +153,21 @@ func (r *Runner) Dual(ctx context.Context, request DualRequest) (result DualResp
 		}
 		return result
 	}
-	result.Results = r.runDualBranches(ctx, req, route)
+	branchReq := req
+	if req.MaxTokens > 0 {
+		branchReq.MaxTokens -= routeUsage.TokensUsed
+		if branchReq.MaxTokens <= 0 {
+			result.TotalTokens, result.TokensUsed = routeUsage.TokensUsed, routeUsage.TokensUsed
+			result.ReturnCode, result.StopReason, result.Error = int(ExitMaxRounds), StopReasonMaxTokens, "token budget exhausted before dual branches"
+			return result
+		}
+	}
+	req.classifiedTask = &route.Task
+	result.Results = r.runDualBranches(ctx, branchReq, route)
+	result.Results[0].TokensUsed += routeUsage.TokensUsed
+	if routeUsage.CostUSD != nil {
+		addDecisionCost(&result.Results[0], *routeUsage.CostUSD)
+	}
 	aggregateDualResults(&result)
 	if request.Synthesize && result.OK {
 		synthesisFallbackUsed = r.synthesize(ctx, req, &result)
@@ -289,6 +305,10 @@ func (r *Runner) runDualBranch(ctx context.Context, req Request, route Route, in
 	branch := req
 	branch.phaseName = "dual_branch"
 	branch.branchIdx = index
+	if branch.rawModel == nil {
+		raw := req.Model
+		branch.rawModel = &raw
+	}
 	branch.Provider, branch.Model = route.Candidates[index].Provider, route.Candidates[index].Model
 	branch.reserveProvider = func(family string) bool {
 		ownersMu.Lock()
@@ -314,7 +334,7 @@ func (r *Runner) runDualBranch(ctx context.Context, req Request, route Route, in
 	}
 	task := route.Task
 	task.Archetype = "C"
-	return r.execute(ctx, branch, Route{Task: task, Candidates: candidates}, time.Now())
+	return r.execute(ctx, branch, Route{Task: task, Candidates: candidates}, time.Now(), Response{})
 }
 
 const maxTokensFailureRank = 3

@@ -23,7 +23,7 @@ A zero-dependency Go CLI and companion agent skill for **Claude**, **OpenAI Code
 
 Omni routes prompts across independent model families with persistent quota/cooldown circuit breakers, non-destructive Git workspace snapshots and rollback, deterministic `--verify` loops, and cross-family adversarial review.
 
-- **Pure Go 1.24 standard library** — zero external Go module, GCP, or cloud-SDK dependencies (core `omni` is a standalone local CLI that invokes installed provider CLIs on `PATH`).
+- **Pure Go 1.24 standard library** — zero external Go module or cloud-SDK dependencies; core `omni` defaults to local provider CLIs on `PATH`, and direct HTTPS calls to Google Cloud Vertex AI (`aiplatform.googleapis.com`) occur only when opting into the Vertex decision model (`OMNI_DECISION_MODEL=vertex` / `decision_model.providers`) or `omni-eval -semantic-judge`.
 - **Platforms:** Linux and macOS (Windows is not supported).
 
 ## Key Workflows
@@ -118,7 +118,9 @@ omni refine -C /path/to/disposable-repo \
 
 ## Cloud Backends & GCP Setup
 
-Core `omni` has **zero GCP or cloud-SDK dependencies**—it runs locally using whichever provider CLIs are installed and authenticated on `PATH`. Cloud setup is only needed if you configure a provider CLI (such as `claude`) to route through a cloud backend:
+Core `omni` has **zero external Go module or cloud-SDK dependencies** and defaults to local provider CLIs on `PATH`. Direct HTTPS calls to Google Cloud Vertex AI (`aiplatform.googleapis.com`) by `omni` or `omni-eval` occur only when opting into the Vertex decision model (`OMNI_DECISION_MODEL=vertex` / `decision_model.providers`) or `omni-eval -semantic-judge`. Separately, you can configure a provider CLI (such as `claude`) to route its own model requests through a cloud backend:
+
+- **Vertex AI Decisions (`OMNI_DECISION_MODEL=vertex` / `omni-eval -semantic-judge`):** Opt-in and disabled by default. Core `omni` resolves the target GCP project in order (`decision_model.vertex_project`, `VERTEX_DECISION_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCLOUD_PROJECT`); `omni-eval -semantic-judge` does not read `models.json` and resolves only `VERTEX_DECISION_PROJECT`, `GOOGLE_CLOUD_PROJECT`, and `GCLOUD_PROJECT` in that order. Both require `aiplatform.googleapis.com` enabled on that project and authenticate via direct (non-proxied) GCE metadata or `gcloud auth print-access-token`.
 
 - **Claude Code on Google Cloud Vertex AI (`CLAUDE_CODE_USE_VERTEX=1`):**
   - **One-time project setup.** Enable billing and use an identity with Service Usage permission `serviceusage.services.enable` to enable the Vertex AI API:
@@ -158,7 +160,9 @@ State files (`models.json`, `quota.json`, `experiments.json`, `runs/`, `telemetr
 | `OMNI_RUNS_DIR` | Override persisted `runs/` directory; `off` / `none` disables persistence (`AGENT_RUNNER_RUNS_DIR` also supported) |
 | `OMNI_LOCK_DIR` | Override per-repo advisory `Flock` directory |
 | `OMNI_EXPERIMENT` | Select or disable (`off` / `none` / `disabled`) `refine` A/B experiments |
-| `OMNI_DECISION_MODEL` | Opt-in lite CLI decider (`1`/`true`/`on`/`auto`, `0`/`false`/`off`/`none`, `<provider>`, or `<provider>/<model>`) for `review --dual` semantic dedup and `refine` stall detection (off by default) |
+| `OMNI_DECISION_MODEL` | Opt-in decider (`1`/`true`/`on`/`auto`, `0`/`false`/`off`/`none`, `<provider>`, `<provider>/<model>`, or `vertex`) supporting CLI deciders and Gemini Decision 2 on Vertex AI for `review --dual` semantic dedup, `refine` stall detection, and Vertex semantic hooks (off by default) |
+| `VERTEX_DECISION_PROJECT` | GCP project ID/number for opt-in Vertex AI Decisions (overrides `GOOGLE_CLOUD_PROJECT` and `GCLOUD_PROJECT`; overridden by `decision_model.vertex_project` in core `omni`) |
+| `OMNI_EVAL_SEMANTIC_JUDGE` | Set to `1`/`true`/`yes`/`on` to enable Vertex AI semantic judging in `omni-eval` (off by default; overridden by `-semantic-judge`) |
 | `OMNI_TELEMETRY` | Set to `off` / `none` / `false` / `0` to disable local telemetry and `telemetry.key` creation |
 | `OMNI_TELEMETRY_PATH` / `OMNI_TELEMETRY_KEY_PATH` | Override local telemetry JSONL path / anonymization HMAC key path |
 | `OMNI_CLAUDE_SUBSCRIPTION_ONLY` | Set to `1` to strip the [cloud-backend and proxy variables listed above](#cloud-backends--gcp-setup) from the `claude` child environment (`AGENT_RUNNER_CLAUDE_SUBSCRIPTION_ONLY` also supported) |
@@ -172,6 +176,8 @@ State files (`models.json`, `quota.json`, `experiments.json`, `runs/`, `telemetr
 - **`--verify` is not a security sandbox:** Verification commands execute via `/bin/sh -c` as the invoking user with `CI=1` and a filtered environment (`*_TOKEN`, `*_KEY`, `*_SECRET`, and major cloud/provider prefixes are stripped, though allowed build settings such as `GOPROXY` or `NPM_*` can still carry credentials). Only pass trusted commands.
 - **Automatic failover:** Unless `--no-fallback` is passed, `omni` may send your prompt, `--context-file` contents, and `--git-diff` output to any enabled fallback provider when the primary provider fails or is in cooldown. Note: in `omni refine`, an unpinned Round-0 Critic still allows cross-family failover even with `--no-fallback`; pin `--critic-model` or set `disabled_providers` in `models.json` to strictly constrain which families receive diffs.
 - **Outbound URL resolution in `research`:** `omni research` resolves Google grounding redirect links (`vertexaisearch.cloud.google.com`) via bounded HTTP HEAD/GET requests to canonicalize citation URLs.
+- **Opt-in Vertex AI decision model.** Setting `OMNI_DECISION_MODEL=vertex` or including `"vertex"` in an enabled `decision_model.providers` list sends bounded prompt, diff, finding, and output excerpts to Vertex AI (`aiplatform.googleapis.com`). During `refine` stall detection, it also sends full `--verify` command strings. Do not embed secrets or tokens inline in `--verify` commands.
+- **Opt-in Vertex AI semantic judging.** Enabling `omni-eval -semantic-judge` or `OMNI_EVAL_SEMANTIC_JUDGE` sends T3 defect metadata (IDs, file names, keywords, and descriptions) and truncated eligible findings to Vertex AI. It also sends T5 task prompts, reports, and full checklist criteria, including `must_match` and `must_not_match` patterns.
 - **`omni-eval`:** Live citation URL probing is off by default; enable it explicitly with `--check-urls`.
 
 ## Documentation

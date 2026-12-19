@@ -1331,7 +1331,7 @@ func isCitationOnlyLine(line string) bool {
 // assembleResearchMarkdown deterministically merges the Stage 1 report and the
 // optional Stage 2 delta audit into one Markdown report with unified
 // [S1..SN] citations and a single Sources section.
-func assembleResearchMarkdown(primaryMD, primaryFamily, auditMD, auditorFamily, auditorModel string) (finalMD string, sources []ResearchSource) {
+func assembleResearchMarkdown(primaryMD, primaryFamily, auditMD, auditorFamily, auditorModel string, materiality ...string) (finalMD string, sources []ResearchSource) {
 	primary, _ := stripSourcesSection(primaryMD)
 	primary, _ = extractAndStripVerificationTargets(primary)
 	primary = closeOpenFence(primary)
@@ -1347,12 +1347,20 @@ func assembleResearchMarkdown(primaryMD, primaryFamily, auditMD, auditorFamily, 
 	}
 	ranAudit := strings.TrimSpace(audit) != ""
 	sources, indexed, indexedAudit := indexMarkdownSources([]discoveredBrief{{Family: primaryFamily, Brief: primary}}, audit, auditorFamily)
-	verdict, material := "", false
+	verdict, material, minor := "", false, false
 	if ranAudit {
 		verdict, _ = extractAuditSummary(indexedAudit)
 		// Classify on the un-indexed text: indexing rewrites links to
 		// "text [S#]", which would make citation-only lines look like prose.
 		_, material = extractAuditSummary(audit)
+		if len(materiality) > 0 {
+			switch materiality[0] {
+			case "clean_pass", "minor_qualification":
+				material, minor = false, materiality[0] == "minor_qualification"
+			case "material_correction", "verdict_reversal":
+				material = true
+			}
+		}
 	}
 	var b strings.Builder
 	if material {
@@ -1377,7 +1385,7 @@ func assembleResearchMarkdown(primaryMD, primaryFamily, auditMD, auditorFamily, 
 	b.WriteString(trimBlankLines(indexed[0].Brief))
 	if ranAudit {
 		b.WriteString("\n\n## Independent Verification & Blind-Spot Audit\n\n")
-		if material {
+		if material || minor {
 			b.WriteString(strings.TrimSpace(indexedAudit))
 		} else {
 			b.WriteString("Independent cross-family verification found no material corrections or omissions.")

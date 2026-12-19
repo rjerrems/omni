@@ -60,6 +60,13 @@
       "agy"
     ]
   },
+  "role_min_remaining_quota": {
+    "builder": {
+      "claude": {
+        "seven_day": 0.2
+      }
+    }
+  },
   "routing_priors": {
     "coding": {
       "complex": {
@@ -98,6 +105,7 @@
       "codex": "gpt-6-luna",
       "claude": "claude-haiku-5-5"
     },
+    "vertex_project": "",
     "timeout_seconds": 15
   },
   "provider_models": {

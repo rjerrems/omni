@@ -47,11 +47,15 @@ Route development work (implementation, bug fixes, refactoring, review, and mult
 ## State Layout & Environment Variables
 
 Default state directory: `<UserConfigDir>/omni/` (or `~/.gemini/config/agent-runner/` if that legacy directory already exists; override with `OMNI_HOME`):
-- `models.json` — Model IDs, aliases, tiers, `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_fallback_providers`, `decision_model`, and role allowlists.
-- `quota.json` — Active cooldown circuits and prompt-cache prefix affinities.
+- `models.json` — Model IDs, aliases, tiers, `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_fallback_providers`, `role_min_remaining_quota`, `decision_model`, and role allowlists.
+- `quota.json` — Cooldown circuits, prompt-cache prefix affinities, and observed rate-limit `windows`. `omni status` and `omni quota status` show unexpired windows.
 - `experiments.json` & `experiments/` — Durable `refine`-only A/B config and outcome ledgers.
 - `runs/` — Best-effort persisted run envelopes (capped at 50 global records).
 - `telemetry/v1/events.jsonl` — Default local structured telemetry log (never transmitted externally).
+
+Set `role_min_remaining_quota` by role, provider, and window, with a minimum remaining fraction in `(0, 1]`. Unpinned routing excludes a provider with reason `quota_reserve` when an active window's remaining fraction (`1 - utilization`) falls below the configured minimum. The reserve expires at `resets_at`. Explicit provider/model pins and unconfigured roles are unaffected.
+
+`omni models sync --force` resets `providers`, `roles`, `tiers`, and `provider_models` while preserving `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_fallback_providers`, `role_min_remaining_quota`, and `decision_model`.
 
 | Variable | Purpose |
 |---|---|
@@ -61,7 +65,8 @@ Default state directory: `<UserConfigDir>/omni/` (or `~/.gemini/config/agent-run
 | `OMNI_RUNS_DIR` | Override persisted `runs/` dir (`off` / `none` disables persistence; `AGENT_RUNNER_RUNS_DIR` also supported) |
 | `OMNI_LOCK_DIR` | Override per-repo `Flock` directory |
 | `OMNI_EXPERIMENT` | Override active experiment (`off` / `none` / `disabled` opts out) |
-| `OMNI_DECISION_MODEL` | Opt-in lite CLI decider (`1`/`true`/`on`/`auto`, `0`/`false`/`off`/`none`, `<provider>`, or `<provider>/<model>`) for `review --dual` semantic dedup and `refine` stall detection (off by default) |
+| `OMNI_DECISION_MODEL` | Opt-in decider (`1`/`true`/`on`/`auto`, `0`/`false`/`off`/`none`, `<provider>`, `<provider>/<model>`, or `vertex`) supporting CLI deciders and Gemini Decision 2 on Vertex AI for `review --dual` semantic dedup, `refine` stall detection, and Vertex semantic hooks (off by default) |
+| `VERTEX_DECISION_PROJECT` | GCP project ID/number for opt-in Vertex AI Decisions (falls back to `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`; overridden by `decision_model.vertex_project`) |
 | `OMNI_CALLER` | Outer harness label recorded in telemetry |
 | `OMNI_TELEMETRY` | Set to `off` / `none` / `false` / `0` to disable local telemetry and key creation |
 | `OMNI_TELEMETRY_PATH` / `OMNI_TELEMETRY_KEY_PATH` | Override telemetry JSONL path / anonymization HMAC key path |
