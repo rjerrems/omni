@@ -176,8 +176,8 @@ func TestRefineBuilderGreetingFailsOver(t *testing.T) {
 					return provider.Result{Response: "implemented"}
 				}),
 				"agy": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
-					if req.Schema != nil || !strings.HasPrefix(req.Model, "gemini-4-hydrogen-") {
-						t.Errorf("invalid Hydrogen builder request: %+v", req)
+					if req.Schema != nil || !strings.HasPrefix(req.Model, "gemini-helium-") {
+						t.Errorf("invalid Helium builder request: %+v", req)
 					}
 					workflowWrite(t, dir, "main.go", "built by agy")
 					return provider.Result{Response: "implemented"}

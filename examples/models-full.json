@@ -9,12 +9,12 @@
     "fast": {
       "claude": "claude-haiku-5-5",
       "codex": "gpt-6-luna",
-      "agy": "gemini-4-hydrogen-low"
+      "agy": "gemini-helium-low"
     },
     "balanced": {
       "claude": "claude-sonnet-5-5",
       "codex": "gpt-6.2-sol",
-      "agy": "gemini-4-hydrogen-medium"
+      "agy": "gemini-helium-medium"
     },
     "deep": {
       "claude": "claude-opus-5-5",
@@ -181,17 +181,17 @@
       }
     },
     "agy": {
-      "default_model": "gemini-4-hydrogen-medium",
+      "default_model": "gemini-helium-medium",
       "allowed_models": [
-        "gemini-4-hydrogen-low",
-        "gemini-4-hydrogen-medium",
-        "gemini-4-hydrogen-high",
+        "gemini-helium-low",
+        "gemini-helium-medium",
+        "gemini-helium-high",
         "gemini-4-neon-low",
         "gemini-4-neon-medium",
         "gemini-4-neon-high"
       ],
       "allowed_prefixes": [
-        "gemini-4-hydrogen-",
+        "gemini-helium-",
         "gemini-4-neon-"
       ],
       "role_allowed_prefixes": {
@@ -217,12 +217,12 @@
         }
       },
       "aliases": {
-        "hydrogen": "gemini-4-hydrogen-low",
-        "hydrogen-low": "gemini-4-hydrogen-low",
-        "hydrogen-medium": "gemini-4-hydrogen-medium",
-        "hydrogen-high": "gemini-4-hydrogen-high",
-        "hydrogen-xhigh": "gemini-4-hydrogen-xhigh",
-        "gemini-4-hydrogen": "gemini-4-hydrogen-low",
+        "helium": "gemini-helium-low",
+        "helium-low": "gemini-helium-low",
+        "helium-medium": "gemini-helium-medium",
+        "helium-high": "gemini-helium-high",
+        "helium-xhigh": "gemini-helium-xhigh",
+        "gemini-helium": "gemini-helium-low",
         "neon": "gemini-4-neon-high",
         "neon-low": "gemini-4-neon-low",
         "neon-medium": "gemini-4-neon-medium",

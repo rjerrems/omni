@@ -766,10 +766,13 @@ func TestAGYModels(t *testing.T) {
 		name  string
 		valid bool
 	}{
-		{"", true}, {"gemini-4-hydrogen-latest", true}, {"gemini-4-hydrogen-low", true},
-		{"gemini-4-hydrogen-medium", true}, {"gemini-4-hydrogen-high", true}, {"gemini-4-hydrogen-xhigh", true},
-		{"hydrogen", true}, {"hydrogen-low", true}, {"hydrogen-medium", true}, {"hydrogen-high", true}, {"hydrogen-xhigh", true},
-		{"gemini-4-hydrogen", true}, {"gemini-4-hydrogen-", false},
+		{"", true}, {"gemini-helium-latest", true}, {"gemini-helium-low", true},
+		{"gemini-helium-medium", true}, {"gemini-helium-high", true}, {"gemini-helium-xhigh", true},
+		{"helium", true}, {"helium-low", true}, {"helium-medium", true}, {"helium-high", true}, {"helium-xhigh", true},
+		{"gemini-helium", true}, {"gemini-helium-", false},
+		{"gemini-4-hydrogen-medium", false}, {"gemini-4-hydrogen-high", false}, {"gemini-4-hydrogen-low", false},
+		{"hydrogen", false}, {"hydrogen-medium", false}, {"hydrogen-high", false}, {"hydrogen-low", false},
+		{"gemini-4-hydrogen", false}, {"gemini-4-hydrogen-", false},
 		{"gemini-4-neon-medium", true}, {"gemini-4-neon-high", true}, {"gemini-4-neon-low", true}, {"gemini-4-neon-xhigh", true},
 		{"neon", true}, {"neon-medium", true}, {"neon-high", true}, {"neon-low", true}, {"neon-xhigh", true},
 		{"gemini-4-neon", true}, {"gemini-4-neon-", false},
@@ -788,10 +791,10 @@ func TestAGYModels(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Fatalf("AGYModel(%q) error = %v", tc.name, err)
 			}
-			if tc.valid && !(strings.HasPrefix(model, "gemini-4-hydrogen-") || strings.HasPrefix(model, "gemini-4-neon-")) {
-				t.Errorf("AGYModel(%q) = %q; want Hydrogen or Neon execution model", tc.name, model)
+			if tc.valid && !(strings.HasPrefix(model, "gemini-helium-") || strings.HasPrefix(model, "gemini-4-neon-")) {
+				t.Errorf("AGYModel(%q) = %q; want Helium or Neon execution model", tc.name, model)
 			}
-			if !tc.valid && err.Error() != fmt.Sprintf("unsupported agy model %q: only gemini-4-hydrogen-* and gemini-4-neon-* models are allowed", tc.name) {
+			if !tc.valid && err.Error() != fmt.Sprintf("unsupported agy model %q: only gemini-helium-* and gemini-4-neon-* models are allowed", tc.name) {
 				t.Errorf("unexpected error: %v", err)
 			}
 		})
@@ -803,9 +806,9 @@ func TestAGYEnvelopesAndFlags(t *testing.T) {
 		name, output, model string
 		valid               bool
 	}{
-		{"valid", `{"result":"ok","session_id":"agy-session"}`, "gemini-4-hydrogen-latest", true},
-		{"Hydrogen alias", `{"result":"ok","session_id":"agy-session"}`, "hydrogen", true},
-		{"null", "null", "hydrogen", false}, {"empty", "{}", "hydrogen", false}, {"invalid json", "invalid json", "hydrogen", false},
+		{"valid", `{"result":"ok","session_id":"agy-session"}`, "gemini-helium-latest", true},
+		{"Helium alias", `{"result":"ok","session_id":"agy-session"}`, "helium", true},
+		{"null", "null", "helium", false}, {"empty", "{}", "helium", false}, {"invalid json", "invalid json", "helium", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			command := fakeCommand(t, `case "$*" in *'--output-format json'*'--disable-slash-commands'*) ;; *) exit 2;; esac
@@ -1221,8 +1224,8 @@ func TestLoadModelConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadModelConfig nonexistent: %v", err)
 	}
-	if def.ProviderModels["agy"].DefaultModel != "gemini-4-hydrogen-medium" {
-		t.Fatalf("expected gemini-4-hydrogen-medium, got %s", def.ProviderModels["agy"].DefaultModel)
+	if def.ProviderModels["agy"].DefaultModel != "gemini-helium-medium" {
+		t.Fatalf("expected gemini-helium-medium, got %s", def.ProviderModels["agy"].DefaultModel)
 	}
 	if !def.RoleAllows("builder", "agy") || !def.RoleAllows("critic", "agy") {
 		t.Fatalf("default roles incorrect")
@@ -1351,19 +1354,19 @@ func TestNarrowedAllowlistRejectsInheritedAliasesAndDefaults(t *testing.T) {
 	t.Run("AGYModel validates resolved aliases and default model", func(t *testing.T) {
 		cfg := DefaultModelConfig()
 		agyPM := cfg.ProviderModels["agy"]
-		// Narrow allowlist strictly to gemini-4-hydrogen-high, while retaining defaultModel
-		// "gemini-4-hydrogen-low" and alias "hydrogen" -> "gemini-4-hydrogen-low".
+		// Narrow allowlist strictly to gemini-helium-high, while retaining defaultModel
+		// "gemini-helium-low" and alias "helium" -> "gemini-helium-low".
 		agyPM.AllowedPrefixes = []string{}
-		agyPM.AllowedModels = []string{"gemini-4-hydrogen-high"}
+		agyPM.AllowedModels = []string{"gemini-helium-high"}
 		cfg.ProviderModels["agy"] = agyPM
 
-		// hydrogen-high maps to gemini-4-hydrogen-high which is in AllowedModels
-		if got, err := agyModelWithConfig(&cfg, "hydrogen-high"); err != nil || got != "gemini-4-hydrogen-high" {
-			t.Fatalf("agyModelWithConfig(&cfg, hydrogen-high) = %q, %v; want gemini-4-hydrogen-high", got, err)
+		// helium-high maps to gemini-helium-high which is in AllowedModels
+		if got, err := agyModelWithConfig(&cfg, "helium-high"); err != nil || got != "gemini-helium-high" {
+			t.Fatalf("agyModelWithConfig(&cfg, helium-high) = %q, %v; want gemini-helium-high", got, err)
 		}
-		// Empty model resolves to default (hydrogen-low) and "hydrogen" alias resolves to hydrogen-low,
-		// both of which must fail since hydrogen-low is excluded from AllowedModels.
-		for _, disallowed := range []string{"", "hydrogen", "hydrogen-low", "gemini-4-hydrogen-low", "neon", "neon-low", "gemini-4-neon-medium"} {
+		// Empty model resolves to default (helium-low) and "helium" alias resolves to helium-low,
+		// both of which must fail since helium-low is excluded from AllowedModels.
+		for _, disallowed := range []string{"", "helium", "helium-low", "gemini-helium-low", "neon", "neon-low", "gemini-4-neon-medium"} {
 			if got, err := agyModelWithConfig(&cfg, disallowed); err == nil {
 				t.Errorf("agyModelWithConfig(&cfg, %q) = %q, nil; want error when excluded from AllowedModels", disallowed, got)
 			}
@@ -1385,56 +1388,56 @@ func TestAGYEffortRewritingAndArgs(t *testing.T) {
 			name:       "default model with effort low replaces suffix",
 			reqModel:   "",
 			reqEffort:  "low",
-			wantModel:  "gemini-4-hydrogen-low",
+			wantModel:  "gemini-helium-low",
 			wantEffort: false,
 		},
 		{
 			name:       "default model with effort medium replaces suffix",
 			reqModel:   "",
 			reqEffort:  "medium",
-			wantModel:  "gemini-4-hydrogen-medium",
+			wantModel:  "gemini-helium-medium",
 			wantEffort: false,
 		},
 		{
 			name:       "default model with effort high replaces suffix",
 			reqModel:   "",
 			reqEffort:  "high",
-			wantModel:  "gemini-4-hydrogen-high",
+			wantModel:  "gemini-helium-high",
 			wantEffort: false,
 		},
 		{
-			name:       "alias hydrogen (no explicit suffix) with effort high rewrites to hydrogen-high",
-			reqModel:   "hydrogen",
+			name:       "alias helium (no explicit suffix) with effort high rewrites to helium-high",
+			reqModel:   "helium",
 			reqEffort:  "high",
-			wantModel:  "gemini-4-hydrogen-high",
+			wantModel:  "gemini-helium-high",
 			wantEffort: false,
 		},
 		{
-			name:       "explicit suffix hydrogen-low preserved even when effort is high",
-			reqModel:   "hydrogen-low",
+			name:       "explicit suffix helium-low preserved even when effort is high",
+			reqModel:   "helium-low",
 			reqEffort:  "high",
-			wantModel:  "gemini-4-hydrogen-low",
+			wantModel:  "gemini-helium-low",
 			wantEffort: false, // model has suffix, so --effort is NOT appended
 		},
 		{
-			name:       "explicit suffix gemini-4-hydrogen-high preserved when effort is low",
-			reqModel:   "gemini-4-hydrogen-high",
+			name:       "explicit suffix gemini-helium-high preserved when effort is low",
+			reqModel:   "gemini-helium-high",
 			reqEffort:  "low",
-			wantModel:  "gemini-4-hydrogen-high",
+			wantModel:  "gemini-helium-high",
 			wantEffort: false,
 		},
 		{
-			name:       "alias hydrogen with effort xhigh rewrites to hydrogen-xhigh",
-			reqModel:   "hydrogen",
+			name:       "alias helium with effort xhigh rewrites to helium-xhigh",
+			reqModel:   "helium",
 			reqEffort:  "xhigh",
-			wantModel:  "gemini-4-hydrogen-xhigh",
+			wantModel:  "gemini-helium-xhigh",
 			wantEffort: false,
 		},
 		{
-			name:       "explicit suffix hydrogen-xhigh preserved when effort is low",
-			reqModel:   "hydrogen-xhigh",
+			name:       "explicit suffix helium-xhigh preserved when effort is low",
+			reqModel:   "helium-xhigh",
 			reqEffort:  "low",
-			wantModel:  "gemini-4-hydrogen-xhigh",
+			wantModel:  "gemini-helium-xhigh",
 			wantEffort: false,
 		},
 		{

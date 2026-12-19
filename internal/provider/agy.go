@@ -22,7 +22,7 @@ func AGYModel(model string) (string, error) {
 }
 
 func agyModelWithConfig(cfg *ModelConfig, model string) (string, error) {
-	resolved, pm, ok := cfg.ResolveProviderModel("agy", model, "gemini-4-hydrogen-medium")
+	resolved, pm, ok := cfg.ResolveProviderModel("agy", model, "gemini-helium-medium")
 	if ok {
 		return resolved, nil
 	}
@@ -108,7 +108,7 @@ func ResolveAGYModelWithConfig(cfg *ModelConfig, model, rawModel, effort string,
 		return resolved, nil
 	}
 	if normEffort == "max" && !hasEffortSuffix(raw) {
-		// "max" is only expressible as xhigh, and only on hydrogen, neon, or allowlisted models.
+		// "max" is only expressible as xhigh, and only on helium, hydrogen, neon, or allowlisted models.
 		candidate := resolved + "-xhigh"
 		if hasEffortSuffix(resolved) {
 			candidate = replaceEffortSuffix(resolved, "xhigh")
@@ -283,10 +283,10 @@ func agyStreamResult(stdout string) string {
 	return ""
 }
 
-// agyAllowsXHigh reports whether model is hydrogen, neon, or explicitly allowlisted.
+// agyAllowsXHigh reports whether model is helium, hydrogen, neon, or explicitly allowlisted.
 func agyAllowsXHigh(cfg *ModelConfig, model string) bool {
 	lower := strings.ToLower(model)
-	if strings.Contains(lower, "hydrogen") || strings.Contains(lower, "neon") {
+	if strings.Contains(lower, "helium") || strings.Contains(lower, "hydrogen") || strings.Contains(lower, "neon") {
 		return true
 	}
 	pm, _ := LookupProviderModel(cfg.ProviderModels, "agy")

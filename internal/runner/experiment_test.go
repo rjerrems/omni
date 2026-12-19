@@ -124,7 +124,7 @@ func TestPrepareRefineExperimentEligibility(t *testing.T) {
 		{name: "critic deep tier", runner: full(), req: RefineRequest{Request: Request{ExperimentID: ExperimentCriticEffortAB}}, criticTier: "deep", wantReason: "tier_ineligible"},
 		{name: "pair active", runner: full(), req: RefineRequest{Request: Request{ExperimentID: ExperimentPairRoutingAB, Tier: "balanced", Sandbox: "workspace-write", Prompt: "implement feature in package"}}, criticTier: "balanced"},
 		{name: "pair explicit provider", runner: full(), req: RefineRequest{Request: Request{ExperimentID: ExperimentPairRoutingAB, Provider: "agy"}}, criticTier: "balanced", wantReason: "explicit_routing"},
-		{name: "pair explicit model", runner: full(), req: RefineRequest{Request: Request{ExperimentID: ExperimentPairRoutingAB}}, rawModel: "gemini-4-hydrogen-low", criticTier: "balanced", wantReason: "explicit_routing"},
+		{name: "pair explicit model", runner: full(), req: RefineRequest{Request: Request{ExperimentID: ExperimentPairRoutingAB}}, rawModel: "gemini-helium-low", criticTier: "balanced", wantReason: "explicit_routing"},
 		{name: "pair explicit critic model", runner: full(), req: RefineRequest{Request: Request{ExperimentID: ExperimentPairRoutingAB}, CriticModel: "claude-sonnet-5-5"}, criticTier: "balanced", wantReason: "explicit_routing"},
 		{name: "pair codex unavailable", runner: &Runner{Providers: map[string]Executor{}}, req: RefineRequest{Request: Request{ExperimentID: ExperimentPairRoutingAB, Tier: "balanced", Sandbox: "workspace-write", Prompt: "implement feature in package"}}, criticTier: "balanced", wantReason: "codex_unavailable"},
 	}

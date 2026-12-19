@@ -123,17 +123,31 @@ func TestDecodeEnvelopeAGYCacheReadTokens(t *testing.T) {
 }
 
 func TestAGYMaxEffort(t *testing.T) {
+	hydrogenCfg := DefaultModelConfig()
+	hydrogenCfg.ProviderModels["agy"] = ProviderModelConfig{
+		DefaultModel:    "gemini-4-hydrogen-medium",
+		AllowedPrefixes: []string{"gemini-4-hydrogen-"},
+		Aliases:         map[string]string{"gemini-4-hydrogen": "gemini-4-hydrogen-low"},
+	}
+
 	for _, tc := range []struct {
-		name, model, raw, effort, want string
-		wantErr                        bool
+		name    string
+		cfg     *ModelConfig
+		model   string
+		raw     string
+		effort  string
+		want    string
+		wantErr bool
 	}{
-		{"hydrogen max", "gemini-4-hydrogen", "gemini-4-hydrogen", "max", "gemini-4-hydrogen-xhigh", false},
-		{"pinned low conflicts", "gemini-4-hydrogen-low", "gemini-4-hydrogen-low", "max", "", true},
-		{"pinned xhigh ok", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-xhigh", "max", "gemini-4-hydrogen-xhigh", false},
-		{"unsupported max", "gemini-3.5-pro", "gemini-3.5-pro", "max", "", true},
+		{name: "helium max", model: "gemini-helium", raw: "gemini-helium", effort: "max", want: "gemini-helium-xhigh"},
+		{name: "pinned low conflicts", model: "gemini-helium-low", raw: "gemini-helium-low", effort: "max", wantErr: true},
+		{name: "pinned xhigh ok", model: "gemini-helium-xhigh", raw: "gemini-helium-xhigh", effort: "max", want: "gemini-helium-xhigh"},
+		{name: "unsupported max", model: "gemini-3.5-pro", raw: "gemini-3.5-pro", effort: "max", wantErr: true},
+		{name: "custom hydrogen prefix max", cfg: &hydrogenCfg, model: "gemini-4-hydrogen", raw: "gemini-4-hydrogen", effort: "max", want: "gemini-4-hydrogen-xhigh"},
+		{name: "custom hydrogen prefix xhigh", cfg: &hydrogenCfg, model: "gemini-4-hydrogen", raw: "gemini-4-hydrogen", effort: "xhigh", want: "gemini-4-hydrogen-xhigh"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ResolveAGYModel(tc.model, tc.raw, tc.effort, false)
+			got, err := ResolveAGYModelWithConfig(tc.cfg, tc.model, tc.raw, tc.effort, false)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("got %q, want error", got)

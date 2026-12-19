@@ -21,16 +21,17 @@ import (
 
 func TestGeminiAliasRouting(t *testing.T) {
 	for _, model := range []string{
-		"hydrogen", "hydrogen-low", "hydrogen-high", "hydrogen-xhigh", "gemini-4-hydrogen-xhigh",
+		"helium", "helium-low", "helium-high", "helium-xhigh", "gemini-helium-xhigh",
 		"neon", "neon-high", "neon-low", "neon-xhigh", "gemini-4-neon-high",
+		"hydrogen", "hydrogen-high", "gemini-4-hydrogen-high",
 		"carbon", "carbon-high", "gemini-4-carbon-high",
 		"flash", "flash-high", "gemini-3.8-flash-low",
 		"argon", "argon-high", "argon-low", "gemini-4-argon-high",
 	} {
 		t.Run(model, func(t *testing.T) {
 			candidates, err := Candidates(Task{}, Options{Model: model, NoFallback: true}, quota.State{}, time.Now())
-			if strings.Contains(model, "flash") || strings.Contains(model, "argon") || strings.Contains(model, "carbon") {
-				if err == nil || !strings.Contains(err.Error(), "only gemini-4-hydrogen-* and gemini-4-neon-* models are allowed") {
+			if strings.Contains(model, "flash") || strings.Contains(model, "argon") || strings.Contains(model, "carbon") || strings.Contains(model, "hydrogen") {
+				if err == nil || !strings.Contains(err.Error(), "only gemini-helium-* and gemini-4-neon-* models are allowed") {
 					t.Fatalf("Candidates() = %+v, %v; want rejected execution for unsupported agy model %q", candidates, err, model)
 				}
 				return
@@ -41,12 +42,12 @@ func TestGeminiAliasRouting(t *testing.T) {
 			if len(candidates) != 1 || candidates[0].Provider != "agy" {
 				t.Fatalf("Candidates() = %+v, want one agy candidate", candidates)
 			}
-			if strings.Contains(model, "hydrogen") {
-				if !strings.HasPrefix(candidates[0].Model, "gemini-4-hydrogen-") {
-					t.Fatalf("Candidates() = %+v, want canonical Gemini hydrogen candidate", candidates)
+			if strings.Contains(model, "helium") {
+				if !strings.HasPrefix(candidates[0].Model, "gemini-helium-") {
+					t.Fatalf("Candidates() = %+v, want canonical Gemini helium candidate", candidates)
 				}
-				if model == "hydrogen" && candidates[0].Model != "gemini-4-hydrogen-low" {
-					t.Fatalf("Candidates() = %+v, want gemini-4-hydrogen-low for hydrogen", candidates)
+				if model == "helium" && candidates[0].Model != "gemini-helium-low" {
+					t.Fatalf("Candidates() = %+v, want gemini-helium-low for helium", candidates)
 				}
 			} else {
 				if !strings.HasPrefix(candidates[0].Model, "gemini-4-neon-") {
@@ -66,6 +67,8 @@ func TestProviderFamily(t *testing.T) {
 		want  string
 	}{
 		{"claude", "claude"}, {"codex", "codex"}, {"agy", "agy"},
+		{"helium", "agy"}, {"helium-high", "agy"}, {"helium-xhigh", "agy"},
+		{"gemini-helium-low", "agy"}, {" HELIUM ", "agy"},
 		{"hydrogen", "agy"}, {"hydrogen-high", "agy"}, {"hydrogen-xhigh", "agy"},
 		{"gemini-4-hydrogen-low", "agy"}, {" HYDROGEN ", "agy"},
 		{"gemini-4-argon-high", "agy"}, {"gemini-3.8-flash-high", "agy"}, {"gemini-4-carbon-medium", "agy"},
@@ -198,7 +201,7 @@ func TestResearchRoleAccepted(t *testing.T) {
 		{"claude", ""},
 		{"codex", ""},
 		{"agy", ""},
-		{"agy", "gemini-4-hydrogen-medium"},
+		{"agy", "gemini-helium-medium"},
 	} {
 		t.Run(tc.provider+"/"+tc.model, func(t *testing.T) {
 			opts := Options{Role: "research", Provider: tc.provider, Model: tc.model, Tier: "balanced"}
@@ -288,7 +291,7 @@ func TestExplainRoleModelExclusionRecordsModel(t *testing.T) {
 	}
 	for _, e := range got.Excluded {
 		if e.Provider == "agy" && e.Reason == ReasonRoleDisallowed {
-			if !strings.HasPrefix(e.Model, "gemini-4-") || strings.Contains(e.Model, "neon") {
+			if !strings.HasPrefix(e.Model, "gemini-helium-") || strings.Contains(e.Model, "neon") {
 				t.Errorf("exclusion model = %q, want the rejected non-neon agy model", e.Model)
 			}
 			return
@@ -311,8 +314,8 @@ func TestConfigHashDeterministic(t *testing.T) {
 
 func TestAGYTierModels(t *testing.T) {
 	for _, tc := range []struct{ tier, model string }{
-		{"fast", "gemini-4-hydrogen-low"},
-		{"balanced", "gemini-4-hydrogen-medium"},
+		{"fast", "gemini-helium-low"},
+		{"balanced", "gemini-helium-medium"},
 		{"deep", "gemini-4-neon-high"},
 	} {
 		t.Run(tc.tier, func(t *testing.T) {
@@ -330,25 +333,25 @@ func TestAGYRoleTierModels(t *testing.T) {
 		name, role, model, wantModel, wantError string
 		disallowedTier                          bool
 	}{
-		{name: "builder", role: "builder", wantModel: "gemini-4-hydrogen-medium"},
+		{name: "builder", role: "builder", wantModel: "gemini-helium-medium"},
 		{name: "critic", role: "critic", wantModel: "gemini-4-neon-medium"},
 		{name: "review", role: "reviewer", wantModel: "gemini-4-neon-medium"},
 		{name: "dual", role: "dual", wantModel: "gemini-4-neon-medium"},
 		{name: "explicit model", role: "critic", model: "neon-high", wantModel: "gemini-4-neon-high"},
-		{name: "disallowed explicit model", role: "critic", model: "hydrogen-high", wantError: "is not allowed for critic role"},
+		{name: "disallowed explicit model", role: "critic", model: "helium-high", wantError: "is not allowed for critic role"},
 		{name: "disallowed role tier", role: "critic", disallowedTier: true, wantError: "is not allowed for critic role"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := provider.DefaultModelConfig()
 			agy := cfg.ProviderModels["agy"]
 			agy.RoleTiers = map[string]map[string]string{
-				"builder": {"balanced": "gemini-4-hydrogen-medium"},
+				"builder": {"balanced": "gemini-helium-medium"},
 				"critic":  {"balanced": "gemini-4-neon-medium"},
 				"review":  {"balanced": "gemini-4-neon-medium"},
 				"dual":    {"balanced": "gemini-4-neon-medium"},
 			}
 			if tc.disallowedTier {
-				agy.RoleTiers["critic"]["balanced"] = "gemini-4-hydrogen-high"
+				agy.RoleTiers["critic"]["balanced"] = "gemini-helium-high"
 			}
 			cfg.ProviderModels["agy"] = agy
 			for _, prov := range []string{"auto", "agy"} {
@@ -579,20 +582,20 @@ func TestAGYEffortRoutingAndQuota(t *testing.T) {
 	now := time.Now()
 
 	t.Run("explicit effort overrides alias", func(t *testing.T) {
-		candidates, err := Candidates(Task{}, Options{Provider: "agy", Model: "hydrogen", Effort: "high", NoFallback: true}, quota.State{}, now)
+		candidates, err := Candidates(Task{}, Options{Provider: "agy", Model: "helium", Effort: "high", NoFallback: true}, quota.State{}, now)
 		if err != nil {
 			t.Fatalf("Candidates() error: %v", err)
 		}
-		if len(candidates) != 1 || candidates[0].Model != "gemini-4-hydrogen-high" {
-			t.Fatalf("Candidates() = %+v, want gemini-4-hydrogen-high", candidates)
+		if len(candidates) != 1 || candidates[0].Model != "gemini-helium-high" {
+			t.Fatalf("Candidates() = %+v, want gemini-helium-high", candidates)
 		}
 
-		candidates, err = Candidates(Task{}, Options{Provider: "agy", Model: "hydrogen", Effort: "xhigh", NoFallback: true}, quota.State{}, now)
+		candidates, err = Candidates(Task{}, Options{Provider: "agy", Model: "helium", Effort: "xhigh", NoFallback: true}, quota.State{}, now)
 		if err != nil {
 			t.Fatalf("Candidates() error: %v", err)
 		}
-		if len(candidates) != 1 || candidates[0].Model != "gemini-4-hydrogen-xhigh" {
-			t.Fatalf("Candidates() = %+v, want gemini-4-hydrogen-xhigh", candidates)
+		if len(candidates) != 1 || candidates[0].Model != "gemini-helium-xhigh" {
+			t.Fatalf("Candidates() = %+v, want gemini-helium-xhigh", candidates)
 		}
 	})
 
@@ -601,8 +604,8 @@ func TestAGYEffortRoutingAndQuota(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Candidates() error: %v", err)
 		}
-		if len(candidates) != 1 || candidates[0].Model != "gemini-4-hydrogen-high" {
-			t.Fatalf("Candidates() = %+v, want gemini-4-hydrogen-high", candidates)
+		if len(candidates) != 1 || candidates[0].Model != "gemini-helium-high" {
+			t.Fatalf("Candidates() = %+v, want gemini-helium-high", candidates)
 		}
 
 		candidates, err = Candidates(Task{}, Options{Provider: "agy", Effort: "", Tier: "deep", NoFallback: true}, quota.State{}, now)
@@ -639,30 +642,30 @@ func TestAGYEffortRoutingAndQuota(t *testing.T) {
 	})
 
 	t.Run("explicit suffix preserved over effort flag", func(t *testing.T) {
-		candidates, err := Candidates(Task{}, Options{Provider: "agy", Model: "hydrogen-low", Effort: "high", NoFallback: true}, quota.State{}, now)
+		candidates, err := Candidates(Task{}, Options{Provider: "agy", Model: "helium-low", Effort: "high", NoFallback: true}, quota.State{}, now)
 		if err != nil {
 			t.Fatalf("Candidates() error: %v", err)
 		}
-		if len(candidates) != 1 || candidates[0].Model != "gemini-4-hydrogen-low" {
-			t.Fatalf("Candidates() = %+v, want gemini-4-hydrogen-low", candidates)
+		if len(candidates) != 1 || candidates[0].Model != "gemini-helium-low" {
+			t.Fatalf("Candidates() = %+v, want gemini-helium-low", candidates)
 		}
 
-		candidates, err = Candidates(Task{}, Options{Provider: "agy", Model: "hydrogen-xhigh", Effort: "low", NoFallback: true}, quota.State{}, now)
+		candidates, err = Candidates(Task{}, Options{Provider: "agy", Model: "helium-xhigh", Effort: "low", NoFallback: true}, quota.State{}, now)
 		if err != nil {
 			t.Fatalf("Candidates() error: %v", err)
 		}
-		if len(candidates) != 1 || candidates[0].Model != "gemini-4-hydrogen-xhigh" {
-			t.Fatalf("Candidates() = %+v, want gemini-4-hydrogen-xhigh", candidates)
+		if len(candidates) != 1 || candidates[0].Model != "gemini-helium-xhigh" {
+			t.Fatalf("Candidates() = %+v, want gemini-helium-xhigh", candidates)
 		}
 	})
 
 	t.Run("quota blocking applies to resolved effort model", func(t *testing.T) {
 		state := quota.State{
 			Entries: map[string]quota.Entry{
-				"agy/gemini-4-hydrogen-high": {Until: now.Add(time.Hour)},
+				"agy/gemini-helium-high": {Until: now.Add(time.Hour)},
 			},
 		}
-		candidates, err := Candidates(Task{}, Options{Provider: "agy", Model: "hydrogen", Effort: "high", NoFallback: true}, state, now)
+		candidates, err := Candidates(Task{}, Options{Provider: "agy", Model: "helium", Effort: "high", NoFallback: true}, state, now)
 		if err == nil {
 			t.Fatalf("Candidates() = %+v, want quota blocked error", candidates)
 		}
@@ -672,10 +675,10 @@ func TestAGYEffortRoutingAndQuota(t *testing.T) {
 
 		stateX := quota.State{
 			Entries: map[string]quota.Entry{
-				"agy/gemini-4-hydrogen-xhigh": {Until: now.Add(time.Hour)},
+				"agy/gemini-helium-xhigh": {Until: now.Add(time.Hour)},
 			},
 		}
-		candidates, err = Candidates(Task{}, Options{Provider: "agy", Model: "hydrogen", Effort: "xhigh", NoFallback: true}, stateX, now)
+		candidates, err = Candidates(Task{}, Options{Provider: "agy", Model: "helium", Effort: "xhigh", NoFallback: true}, stateX, now)
 		if err == nil {
 			t.Fatalf("Candidates() = %+v, want quota blocked error", candidates)
 		}
@@ -749,8 +752,8 @@ func TestRoleScopedModelRouting(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit hydrogen-high rejected for critic role", func(t *testing.T) {
-		candidates, err := Candidates(Task{}, Options{Role: "critic", Model: "hydrogen-high"}, quota.State{}, now)
+	t.Run("explicit helium-high rejected for critic role", func(t *testing.T) {
+		candidates, err := Candidates(Task{}, Options{Role: "critic", Model: "helium-high"}, quota.State{}, now)
 		if err == nil {
 			t.Fatalf("Candidates() = %+v, want error", candidates)
 		}
@@ -770,15 +773,15 @@ func TestRoleScopedModelRouting(t *testing.T) {
 		}
 	})
 
-	t.Run("builder and runner allow both hydrogen-medium and neon-high", func(t *testing.T) {
+	t.Run("builder and runner allow both helium-medium and neon-high", func(t *testing.T) {
 		for _, role := range []string{"builder", "runner"} {
 			t.Run(role, func(t *testing.T) {
 				balanced, err := Candidates(Task{}, Options{Role: role, Provider: "agy", Tier: "balanced"}, quota.State{}, now)
 				if err != nil {
 					t.Fatalf("Candidates(balanced) error: %v", err)
 				}
-				if len(balanced) == 0 || balanced[0].Model != "gemini-4-hydrogen-medium" {
-					t.Fatalf("Candidates(balanced) = %+v, want gemini-4-hydrogen-medium", balanced)
+				if len(balanced) == 0 || balanced[0].Model != "gemini-helium-medium" {
+					t.Fatalf("Candidates(balanced) = %+v, want gemini-helium-medium", balanced)
 				}
 
 				deep, err := Candidates(Task{}, Options{Role: role, Provider: "agy", Tier: "deep"}, quota.State{}, now)
@@ -804,8 +807,8 @@ func TestRoleScopedModelRouting(t *testing.T) {
 		}
 	})
 
-	t.Run("excluded agy validates role ineligible hydrogen-high", func(t *testing.T) {
-		candidates, err := Candidates(Task{}, Options{Role: "review", Model: "hydrogen-high", Exclude: []string{"agy"}}, quota.State{}, now)
+	t.Run("excluded agy validates role ineligible helium-high", func(t *testing.T) {
+		candidates, err := Candidates(Task{}, Options{Role: "review", Model: "helium-high", Exclude: []string{"agy"}}, quota.State{}, now)
 		if err == nil {
 			t.Fatalf("Candidates() = %+v, want error", candidates)
 		}
@@ -1026,6 +1029,13 @@ func TestOptionsConfigIsolation(t *testing.T) {
 			wantModel:    "gemini-5-carbon-high",
 		},
 		{
+			name:         "active agy allowlist accepts helium model",
+			cfg:          func() *provider.ModelConfig { return nil },
+			opts:         Options{Provider: "agy", Model: "gemini-helium-low", AutoCriticEffort: true},
+			wantProvider: "agy",
+			wantModel:    "gemini-helium-low",
+		},
+		{
 			name: "custom agy allowlist rejects active config model",
 			cfg: func() *provider.ModelConfig {
 				c := provider.DefaultModelConfig()
@@ -1035,7 +1045,7 @@ func TestOptionsConfigIsolation(t *testing.T) {
 				}
 				return &c
 			},
-			opts:       Options{Provider: "agy", Model: "gemini-4-hydrogen-low", AutoCriticEffort: true},
+			opts:       Options{Provider: "agy", Model: "gemini-helium-low", AutoCriticEffort: true},
 			wantErr:    true,
 			wantErrSub: "unsupported agy model",
 		},

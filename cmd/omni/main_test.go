@@ -604,7 +604,7 @@ func TestModelsFileCLI(t *testing.T) {
 	customConfig := `{
 		"tiers": {
 			"fast": {
-				"agy": "gemini-4-hydrogen-medium"
+				"agy": "gemini-helium-medium"
 			}
 		}
 	}`
@@ -628,8 +628,8 @@ func TestModelsFileCLI(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &routeResp); err != nil {
 		t.Fatalf("unmarshal route response: %v, out: %s", err, out.String())
 	}
-	if len(routeResp.Candidates) == 0 || routeResp.Candidates[0].Model != "gemini-4-hydrogen-medium" {
-		t.Fatalf("candidates = %+v, want agy gemini-4-hydrogen-medium", routeResp.Candidates)
+	if len(routeResp.Candidates) == 0 || routeResp.Candidates[0].Model != "gemini-helium-medium" {
+		t.Fatalf("candidates = %+v, want agy gemini-helium-medium", routeResp.Candidates)
 	}
 
 	// 3. AGENT_RUNNER_MODELS_FILE env var
@@ -649,8 +649,8 @@ func TestModelsFileCLI(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &envRouteResp); err != nil {
 		t.Fatalf("unmarshal route response: %v", err)
 	}
-	if len(envRouteResp.Candidates) == 0 || envRouteResp.Candidates[0].Model != "gemini-4-hydrogen-medium" {
-		t.Fatalf("env candidates = %+v, want agy gemini-4-hydrogen-medium", envRouteResp.Candidates)
+	if len(envRouteResp.Candidates) == 0 || envRouteResp.Candidates[0].Model != "gemini-helium-medium" {
+		t.Fatalf("env candidates = %+v, want agy gemini-helium-medium", envRouteResp.Candidates)
 	}
 
 	// 4. Explicit AGENT_RUNNER_MODELS_FILE pointing to missing file fails with code 2
@@ -689,8 +689,8 @@ func TestModelsFileCLI(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &defaultRouteResp); err != nil {
 		t.Fatalf("unmarshal default route response: %v", err)
 	}
-	if len(defaultRouteResp.Candidates) == 0 || defaultRouteResp.Candidates[0].Model != "gemini-4-hydrogen-medium" {
-		t.Fatalf("default candidates = %+v, want agy gemini-4-hydrogen-medium", defaultRouteResp.Candidates)
+	if len(defaultRouteResp.Candidates) == 0 || defaultRouteResp.Candidates[0].Model != "gemini-helium-medium" {
+		t.Fatalf("default candidates = %+v, want agy gemini-helium-medium", defaultRouteResp.Candidates)
 	}
 }
 
@@ -713,8 +713,8 @@ func TestModelsSubcommandAndRefineFlags(t *testing.T) {
 	if statusCfg.Tiers["fast"]["codex"] != "gpt-6-luna" {
 		t.Fatalf("tiers.fast.codex = %q, want gpt-6-luna", statusCfg.Tiers["fast"]["codex"])
 	}
-	if statusCfg.Tiers["balanced"]["agy"] != "gemini-4-hydrogen-medium" {
-		t.Fatalf("tiers.balanced.agy = %q, want gemini-4-hydrogen-medium", statusCfg.Tiers["balanced"]["agy"])
+	if statusCfg.Tiers["balanced"]["agy"] != "gemini-helium-medium" {
+		t.Fatalf("tiers.balanced.agy = %q, want gemini-helium-medium", statusCfg.Tiers["balanced"]["agy"])
 	}
 	if statusCfg.Tiers["deep"]["agy"] != "gemini-4-neon-high" {
 		t.Fatalf("tiers.deep.agy = %q, want gemini-4-neon-high", statusCfg.Tiers["deep"]["agy"])
@@ -740,8 +740,8 @@ func TestModelsSubcommandAndRefineFlags(t *testing.T) {
 	if len(syncResp.DisabledProviders) != 1 || syncResp.DisabledProviders[0] != "claude" {
 		t.Fatalf("sync response disabled_providers = %+v, want [claude]", syncResp.DisabledProviders)
 	}
-	if syncResp.Tiers["balanced"]["agy"] != "gemini-4-hydrogen-medium" {
-		t.Fatalf("sync response tiers.balanced.agy = %q, want gemini-4-hydrogen-medium", syncResp.Tiers["balanced"]["agy"])
+	if syncResp.Tiers["balanced"]["agy"] != "gemini-helium-medium" {
+		t.Fatalf("sync response tiers.balanced.agy = %q, want gemini-helium-medium", syncResp.Tiers["balanced"]["agy"])
 	}
 	if len(syncResp.Roles.Review) != 3 || syncResp.Roles.Review[0] != "claude" || syncResp.Roles.Review[1] != "codex" || syncResp.Roles.Review[2] != "agy" {
 		t.Fatalf("sync response roles.review = %+v, want [claude codex agy]", syncResp.Roles.Review)
@@ -759,8 +759,8 @@ func TestModelsSubcommandAndRefineFlags(t *testing.T) {
 	if len(diskCfg.DisabledProviders) != 1 || diskCfg.DisabledProviders[0] != "claude" {
 		t.Fatalf("disk disabled_providers = %+v, want [claude]", diskCfg.DisabledProviders)
 	}
-	if diskCfg.Tiers["balanced"]["agy"] != "gemini-4-hydrogen-medium" {
-		t.Fatalf("disk tiers.balanced.agy = %q, want gemini-4-hydrogen-medium", diskCfg.Tiers["balanced"]["agy"])
+	if diskCfg.Tiers["balanced"]["agy"] != "gemini-helium-medium" {
+		t.Fatalf("disk tiers.balanced.agy = %q, want gemini-helium-medium", diskCfg.Tiers["balanced"]["agy"])
 	}
 	if len(diskCfg.Roles.Review) != 3 || diskCfg.Roles.Review[0] != "claude" || diskCfg.Roles.Review[1] != "codex" || diskCfg.Roles.Review[2] != "agy" {
 		t.Fatalf("disk roles.review = %+v, want [claude codex agy]", diskCfg.Roles.Review)

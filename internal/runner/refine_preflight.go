@@ -239,7 +239,7 @@ func (s *refinement) reserveCriticAndPreflight(ctx context.Context, req Request)
 					s.fail(ctx, ExitNoOrthogonalProvider, "", fmt.Errorf("builder %s consumes the sole available critic family", family))
 					return "", false
 				}
-				// Keep the sole reviewer available while Hydrogen builds.
+				// Keep the sole reviewer available while Helium builds.
 				reservedCritic = family
 				preflight.Exclude = append(append([]string{}, preflight.Exclude...), family)
 				route, err = s.runner.Route(ctx, preflight)

@@ -27,11 +27,11 @@ func TestRefineAGYSubprocessEffort(t *testing.T) {
 		builderEffort string
 		wantModel     string
 	}{
-		{name: "omitted model with high builder effort", model: "", builderEffort: "high", wantModel: "gemini-4-hydrogen-high"},
-		{name: "hydrogen alias with high builder effort", model: "hydrogen", builderEffort: "high", wantModel: "gemini-4-hydrogen-high"},
-		{name: "hydrogen alias with xhigh builder effort", model: "hydrogen", builderEffort: "xhigh", wantModel: "gemini-4-hydrogen-xhigh"},
-		{name: "explicit hydrogen-low suffix stays pinned", model: "hydrogen-low", builderEffort: "high", wantModel: "gemini-4-hydrogen-low"},
-		{name: "explicit hydrogen-xhigh suffix stays pinned", model: "hydrogen-xhigh", builderEffort: "low", wantModel: "gemini-4-hydrogen-xhigh"},
+		{name: "omitted model with high builder effort", model: "", builderEffort: "high", wantModel: "gemini-helium-high"},
+		{name: "helium alias with high builder effort", model: "helium", builderEffort: "high", wantModel: "gemini-helium-high"},
+		{name: "helium alias with xhigh builder effort", model: "helium", builderEffort: "xhigh", wantModel: "gemini-helium-xhigh"},
+		{name: "explicit helium-low suffix stays pinned", model: "helium-low", builderEffort: "high", wantModel: "gemini-helium-low"},
+		{name: "explicit helium-xhigh suffix stays pinned", model: "helium-xhigh", builderEffort: "low", wantModel: "gemini-helium-xhigh"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := workflowRepo(t)
@@ -280,7 +280,7 @@ func TestRefineDeepBuilderCriticEffortIsolation(t *testing.T) {
 
 func TestRefineAGYRemediationFallsBackWhenMediumBlocked(t *testing.T) {
 	store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
-	if err := store.Record(context.Background(), "agy", "gemini-4-hydrogen-medium", quota.RateLimited, "", time.Now()); err != nil {
+	if err := store.Record(context.Background(), "agy", "gemini-helium-medium", quota.RateLimited, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -329,7 +329,7 @@ func TestRefineAGYRemediationFallsBackWhenMediumBlocked(t *testing.T) {
 	}
 	hasCooldownWarning := false
 	for _, w := range got.Warnings {
-		if strings.Contains(w, "agy escalation to gemini-4-hydrogen-medium skipped due to active cooldown; retaining gemini-4-hydrogen-low") {
+		if strings.Contains(w, "agy escalation to gemini-helium-medium skipped due to active cooldown; retaining gemini-helium-low") {
 			hasCooldownWarning = true
 			break
 		}
@@ -348,8 +348,8 @@ func TestRefineAGYRemediationFallsBackWhenMediumBlocked(t *testing.T) {
 		t.Fatalf("len(builderAttempts) = %d, want 2", len(builderAttempts))
 	}
 	for i, att := range builderAttempts {
-		if att.Model != "gemini-4-hydrogen-low" {
-			t.Errorf("builderAttempts[%d].Model = %q, want %q", i, att.Model, "gemini-4-hydrogen-low")
+		if att.Model != "gemini-helium-low" {
+			t.Errorf("builderAttempts[%d].Model = %q, want %q", i, att.Model, "gemini-helium-low")
 		}
 	}
 
@@ -358,24 +358,24 @@ func TestRefineAGYRemediationFallsBackWhenMediumBlocked(t *testing.T) {
 		t.Fatalf("read argsLog: %v", err)
 	}
 	lines := strings.Split(string(logBytes), "\n")
-	hydrogenLowCount := 0
-	hasHydrogenMedium := false
+	heliumLowCount := 0
+	hasHeliumMedium := false
 	for i := 0; i < len(lines); i++ {
 		if lines[i] == "--model" && i+1 < len(lines) {
 			val := lines[i+1]
-			if val == "gemini-4-hydrogen-low" {
-				hydrogenLowCount++
+			if val == "gemini-helium-low" {
+				heliumLowCount++
 			}
-			if val == "gemini-4-hydrogen-medium" {
-				hasHydrogenMedium = true
+			if val == "gemini-helium-medium" {
+				hasHeliumMedium = true
 			}
 		}
 	}
-	if hydrogenLowCount != 2 {
-		t.Errorf("gemini-4-hydrogen-low count after --model = %d, want 2 (got %d)", hydrogenLowCount, hydrogenLowCount)
+	if heliumLowCount != 2 {
+		t.Errorf("gemini-helium-low count after --model = %d, want 2 (got %d)", heliumLowCount, heliumLowCount)
 	}
-	if strings.Contains(string(logBytes), "gemini-4-hydrogen-medium") || hasHydrogenMedium {
-		t.Errorf("argsLog contains gemini-4-hydrogen-medium: %s", string(logBytes))
+	if strings.Contains(string(logBytes), "gemini-helium-medium") || hasHeliumMedium {
+		t.Errorf("argsLog contains gemini-helium-medium: %s", string(logBytes))
 	}
 }
 
@@ -420,10 +420,11 @@ func TestRefineCriticModel(t *testing.T) {
 		blockBuilder bool
 	}{
 		{name: "explicit Codex", builder: "claude", criticModel: "gpt-6-astra", wantFamily: "codex", wantModel: "gpt-6-astra"},
-		{name: "explicit Hydrogen builder", builder: "agy", builderModel: "hydrogen-high", criticModel: "gpt-6-astra", wantFamily: "codex", wantModel: "gpt-6-astra"},
+		{name: "explicit Helium builder", builder: "agy", builderModel: "helium-high", criticModel: "gpt-6-astra", wantFamily: "codex", wantModel: "gpt-6-astra"},
 		{name: "explicit Neon alias", builder: "claude", criticModel: "neon", wantFamily: "agy", wantModel: "gemini-4-neon-high"},
 		{name: "explicit Neon canonical", builder: "codex", criticModel: "gemini-4-neon-high", wantFamily: "agy", wantModel: "gemini-4-neon-high"},
-		{name: "Gemini alias rejected", builder: "claude", criticModel: "hydrogen-high", wantCode: 2, wantError: "is not allowed for critic role: only gemini-4-neon-* models are allowed"},
+		{name: "Gemini alias rejected", builder: "claude", criticModel: "helium-high", wantCode: 2, wantError: "is not allowed for critic role: only gemini-4-neon-* models are allowed"},
+		{name: "historical Hydrogen rejected", builder: "claude", criticModel: "hydrogen-high", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "historical Carbon rejected", builder: "claude", criticModel: "carbon", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "historical Flash rejected", criticModel: "flash-high", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "historical Gemini rejected", criticModel: "gemini-4-argon-high", wantCode: 2, wantError: "unsupported agy model"},
@@ -714,15 +715,15 @@ func TestRefineReservesAutomaticCritic(t *testing.T) {
 			}
 			r.Providers["agy"] = executorFunc(func(_ context.Context, req provider.Request) provider.Result {
 				builds++
-				if req.Schema != nil || !strings.HasPrefix(req.Model, "gemini-4-hydrogen-") || req.Sandbox != "workspace-write" {
-					t.Errorf("invalid Hydrogen builder request: %+v", req)
+				if req.Schema != nil || !strings.HasPrefix(req.Model, "gemini-helium-") || req.Sandbox != "workspace-write" {
+					t.Errorf("invalid Helium builder request: %+v", req)
 				}
-				workflowWrite(t, dir, "main.go", "built by hydrogen")
+				workflowWrite(t, dir, "main.go", "built by helium")
 				return provider.Result{Response: "implemented"}
 			})
 			got := r.Refine(ctx, RefineRequest{Request: Request{Prompt: "implement code", Provider: tc.builder, Dir: dir}})
 			if !got.OK || got.Builder != "agy" || got.Critic != critic || builds != 2 || critiques != 2 {
-				t.Fatalf("Refine() = %+v, builds %d, critiques %d; want Hydrogen builder and reserved %s critic", got, builds, critiques, critic)
+				t.Fatalf("Refine() = %+v, builds %d, critiques %d; want Helium builder and reserved %s critic", got, builds, critiques, critic)
 			}
 			for _, attempt := range got.Attempts {
 				if attempt.Provider == "agy" && attempt.Role != "builder" {
@@ -919,22 +920,22 @@ func TestRefineAdaptiveBuilderEffortAndUpgrade(t *testing.T) {
 		wantRemediationModel string
 	}{
 		{
-			name:                 "omitted model defaults to hydrogen-medium",
+			name:                 "omitted model defaults to helium-medium",
 			explicitModel:        "",
-			wantInitialModel:     "gemini-4-hydrogen-medium",
-			wantRemediationModel: "gemini-4-hydrogen-medium",
+			wantInitialModel:     "gemini-helium-medium",
+			wantRemediationModel: "gemini-helium-medium",
 		},
 		{
-			name:                 "explicit hydrogen-low model stays hydrogen-low",
-			explicitModel:        "hydrogen-low",
-			wantInitialModel:     "gemini-4-hydrogen-low",
-			wantRemediationModel: "gemini-4-hydrogen-low",
+			name:                 "explicit helium-low model stays helium-low",
+			explicitModel:        "helium-low",
+			wantInitialModel:     "gemini-helium-low",
+			wantRemediationModel: "gemini-helium-low",
 		},
 		{
-			name:                 "explicit hydrogen-xhigh model stays hydrogen-xhigh",
-			explicitModel:        "hydrogen-xhigh",
-			wantInitialModel:     "gemini-4-hydrogen-xhigh",
-			wantRemediationModel: "gemini-4-hydrogen-xhigh",
+			name:                 "explicit helium-xhigh model stays helium-xhigh",
+			explicitModel:        "helium-xhigh",
+			wantInitialModel:     "gemini-helium-xhigh",
+			wantRemediationModel: "gemini-helium-xhigh",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1475,8 +1476,8 @@ func TestRefineActualBuilderAndLockedCritic(t *testing.T) {
 			})
 			r.Providers["agy"] = executorFunc(func(ctx context.Context, req provider.Request) provider.Result {
 				builders++
-				if req.Schema != nil || !strings.HasPrefix(req.Model, "gemini-4-hydrogen-") {
-					t.Errorf("invalid Hydrogen builder request: %+v", req)
+				if req.Schema != nil || !strings.HasPrefix(req.Model, "gemini-helium-") {
+					t.Errorf("invalid Helium builder request: %+v", req)
 				}
 				data, err := os.ReadFile(filepath.Join(dir, "main.go"))
 				if err != nil || string(data) != "original" {
@@ -2043,8 +2044,8 @@ func TestRefineRound0SelfRepairEffortEscalatesToMedium(t *testing.T) {
 	if len(efforts) != 2 || efforts[0] != "low" || efforts[1] != "medium" {
 		t.Fatalf("builder efforts = %v, want [low medium]", efforts)
 	}
-	if len(models) != 2 || models[0] != "gemini-4-hydrogen-low" || models[1] != "gemini-4-hydrogen-medium" {
-		t.Fatalf("builder models = %v, want [gemini-4-hydrogen-low gemini-4-hydrogen-medium]", models)
+	if len(models) != 2 || models[0] != "gemini-helium-low" || models[1] != "gemini-helium-medium" {
+		t.Fatalf("builder models = %v, want [gemini-helium-low gemini-helium-medium]", models)
 	}
 }
 

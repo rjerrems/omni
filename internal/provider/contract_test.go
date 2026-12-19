@@ -454,7 +454,7 @@ func TestAGYAdapterContract(t *testing.T) {
 				cmd, dir := newContractCLICommand(t, tc.spec)
 				res := (AGY{Command: cmd}).Execute(context.Background(), Request{
 					Prompt: tc.prompt,
-					Model:  "gemini-4-hydrogen-medium",
+					Model:  "gemini-helium-medium",
 				})
 				args := readLinesFile(t, filepath.Join(dir, "args.txt"))
 				if tc.wantStreaming {

@@ -723,8 +723,10 @@ func TestRefineInvalidExplicitCriticBeforeBuilderCooldown(t *testing.T) {
 		{criticModel: "argon", wantErr: "unsupported agy model"},
 		{criticModel: "gemini-4-argon-high", wantErr: "unsupported agy model"},
 		{criticModel: "flash-high", wantErr: "unsupported agy model"},
-		{criticModel: "hydrogen-high", wantErr: "is not allowed for critic role: only gemini-4-neon-* models are allowed"},
-		{criticModel: "gemini-4-hydrogen-high", wantErr: "is not allowed for critic role: only gemini-4-neon-* models are allowed"},
+		{criticModel: "helium-high", wantErr: "is not allowed for critic role: only gemini-4-neon-* models are allowed"},
+		{criticModel: "gemini-helium-high", wantErr: "is not allowed for critic role: only gemini-4-neon-* models are allowed"},
+		{criticModel: "hydrogen-high", wantErr: "unsupported agy model"},
+		{criticModel: "gemini-4-hydrogen-high", wantErr: "unsupported agy model"},
 	}
 
 	for _, tc := range testCases {
@@ -795,7 +797,8 @@ func TestRefineInvalidExplicitCriticBeforeBuilderCooldown(t *testing.T) {
 			criticModel string
 			wantErr     string
 		}{
-			{criticModel: "hydrogen-high", wantErr: "is not allowed for critic role: only gemini-4-neon-* models are allowed"},
+			{criticModel: "helium-high", wantErr: "is not allowed for critic role: only gemini-4-neon-* models are allowed"},
+			{criticModel: "hydrogen-high", wantErr: "unsupported agy model"},
 			{criticModel: "flash-high", wantErr: "unsupported agy model"},
 			{criticModel: "argon", wantErr: "unsupported agy model"},
 		}

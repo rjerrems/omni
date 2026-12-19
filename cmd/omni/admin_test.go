@@ -922,15 +922,15 @@ func TestModelsSyncStdoutOmitsDeletedRoleKeysForDirectUnmarshal(t *testing.T) {
 		t.Fatalf("Unmarshal stdout: %v\nstdout=%s", err, stdout)
 	}
 
-	want := loaded.RoleAllowsModel("critic", "agy", "gemini-4-hydrogen-medium")
-	got := unmarshaled.RoleAllowsModel("critic", "agy", "gemini-4-hydrogen-medium")
+	want := loaded.RoleAllowsModel("critic", "agy", "gemini-helium-medium")
+	got := unmarshaled.RoleAllowsModel("critic", "agy", "gemini-helium-medium")
 	if got != want {
-		t.Fatalf("unmarshaled.RoleAllowsModel(critic, agy, gemini-4-hydrogen-medium) = %v, want %v (loaded)", got, want)
+		t.Fatalf("unmarshaled.RoleAllowsModel(critic, agy, gemini-helium-medium) = %v, want %v (loaded)", got, want)
 	}
 	if !got {
 		t.Fatalf("expected unmarshaled config to allow agy critic after null deletion, got false")
 	}
-	if unmarshaled.RoleAllowsModel("dual", "agy", "gemini-4-hydrogen-medium") {
+	if unmarshaled.RoleAllowsModel("dual", "agy", "gemini-helium-medium") {
 		t.Fatalf("expected explicit empty slice dual: [] to remain restrictive in stdout")
 	}
 }
@@ -1214,14 +1214,14 @@ func TestModelsSyncClaudeAllowedModelsAndDefaultPrefixRoundTrip(t *testing.T) {
 func TestModelsDecisionConfigStatusAndForceSync(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
 	contents := `{
-		"decision_model":{"enabled":true,"providers":["agy","claude"],"models":{"agy":"gemini-4-hydrogen-low"},"timeout_seconds":9}
+		"decision_model":{"enabled":true,"providers":["agy","claude"],"models":{"agy":"gemini-helium-low"},"timeout_seconds":9}
 	}`
 	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
 	want := &provider.DecisionModelConfig{
 		Enabled: true, Providers: []string{"agy", "claude"},
-		Models: map[string]string{"agy": "gemini-4-hydrogen-low"}, TimeoutSeconds: 9,
+		Models: map[string]string{"agy": "gemini-helium-low"}, TimeoutSeconds: 9,
 	}
 	for _, args := range [][]string{{"models", "status"}, {"models", "sync"}, {"models", "sync", "--force"}, {"models", "status"}} {
 		code, stdout, stderr := cli(t, append(args, "--models-file", path)...)

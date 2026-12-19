@@ -9,7 +9,7 @@ Authoritative source reference for `omni`: model configuration, default provider
 `omni` routes across three provider families (resolved from `PATH` as `claude`, `codex`, and `agy`):
 - **Claude (`claude`)**: built-in default `claude-sonnet-5-5`, aliases `sonnet`/`opus`/`haiku`, and `allowed_prefixes: ["claude-"]` (any valid `claude-*` model identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`).
 - **OpenAI Codex (`codex`)**: built-in default `gpt-6.2-sol`, aliases `astra`/`sol`/`terra`/`luna`, and `allowed_prefixes: ["gpt-", "o3", "o4"]`. When `--speed` is omitted, Codex defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.3-astra` (`--speed standard` sends `service_tier="default"`; `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `ultrafast`).
-- **Antigravity Gemini (`agy`)**: built-in default `gemini-4-hydrogen-medium`, aliases `hydrogen*`/`neon*`, and `allowed_prefixes: ["gemini-4-hydrogen-", "gemini-4-neon-"]`.
+- **Antigravity Gemini (`agy`)**: built-in default `gemini-helium-medium`, aliases `helium*`/`neon*`, and `allowed_prefixes: ["gemini-helium-", "gemini-4-neon-"]`.
 
 Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preference`, `balance_roles`, `role_tiers`, `role_fallback_providers`, `role_min_remaining_quota`, `decision_model`, and role allowlists live in `<StateDir>/models.json` (default `<UserConfigDir>/omni/models.json`, or `~/.gemini/config/agent-runner/models.json` if that legacy directory exists; overridable via `--models-file`, `OMNI_MODELS_FILE`, `AGENT_RUNNER_MODELS_FILE`, or resolved sibling to `--quota-file`).
 - `omni models status`: inspect active live configuration (authoritative over built-in defaults).
@@ -22,8 +22,8 @@ Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preferen
 
 | Tier | `claude` | `codex` | `agy` (`builder` / `run` only unless `deep`) |
 |---|---|---|---|
-| `fast` | `claude-haiku-5-5` | `gpt-6-luna` | `gemini-4-hydrogen-low` (`hydrogen` alias → `-low`) |
-| `balanced` | `claude-sonnet-5-5` | `gpt-6.2-sol` | `gemini-4-hydrogen-medium` |
+| `fast` | `claude-haiku-5-5` | `gpt-6-luna` | `gemini-helium-low` (`helium` alias → `-low`) |
+| `balanced` | `claude-sonnet-5-5` | `gpt-6.2-sol` | `gemini-helium-medium` |
 | `deep` | `claude-opus-5-5` | `gpt-6.3-astra` | `gemini-4-neon-high` (`neon` alias → `-high`; **all roles** incl. `critic`, `review`, `dual`) |
 
 - Any provider in `disabled_providers` is excluded from all tiers and roles.
@@ -80,7 +80,7 @@ Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preferen
 
 ### Optional Decision Model (CLI & Vertex Decision 2)
 
-The decider is off by default. In `models.json`, set `decision_model.enabled` to `true` and optionally set `providers` (ordered), `models` (provider-to-model map), `vertex_project`, and `timeout_seconds` (defaults to 15s for CLI deciders and 3s for Vertex when omitted or zero; positive values apply to both). The default order is `codex/gpt-6-luna` → `claude/claude-haiku-5-5`. `"vertex"` (default `gemini-decision-2`, resolving project via `decision_model.vertex_project` -> `VERTEX_DECISION_PROJECT` -> `GOOGLE_CLOUD_PROJECT` -> `GCLOUD_PROJECT` and failing open if unset) and `"agy"` (default `gemini-4-hydrogen-low`) can be included explicitly. Model aliases resolve through the active `models.json`.
+The decider is off by default. In `models.json`, set `decision_model.enabled` to `true` and optionally set `providers` (ordered), `models` (provider-to-model map), `vertex_project`, and `timeout_seconds` (defaults to 15s for CLI deciders and 3s for Vertex when omitted or zero; positive values apply to both). The default order is `codex/gpt-6-luna` → `claude/claude-haiku-5-5`. `"vertex"` (default `gemini-decision-2`, resolving project via `decision_model.vertex_project` -> `VERTEX_DECISION_PROJECT` -> `GOOGLE_CLOUD_PROJECT` -> `GCLOUD_PROJECT` and failing open if unset) and `"agy"` (default `gemini-helium-low`) can be included explicitly. Model aliases resolve through the active `models.json`.
 
 `OMNI_DECISION_MODEL` takes precedence. A blank value defers to `decision_model`. Values `1`, `true`, `on`, and `auto` enable it with the configured or default settings. Values `0`, `false`, `off`, and `none` disable it. `<provider>` pins that provider's built-in lite model, and `<provider>/<model>` pins the specified model. Invalid override syntax disables the decider and adds `decision model ignored: invalid OMNI_DECISION_MODEL`.
 

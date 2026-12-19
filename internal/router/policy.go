@@ -664,6 +664,7 @@ func inferProviderFromModel(cfg *provider.ModelConfig, model string) string {
 	// Step 3: Built-in and historical patterns.
 	switch {
 	case strings.HasPrefix(model, "gemini-"), model == "argon", strings.HasPrefix(model, "argon-"),
+		model == "helium", strings.HasPrefix(model, "helium-"),
 		model == "hydrogen", strings.HasPrefix(model, "hydrogen-"),
 		model == "neon", strings.HasPrefix(model, "neon-"),
 		model == "flash", strings.HasPrefix(model, "flash-"),

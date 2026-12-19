@@ -952,20 +952,31 @@ func TestUncachedAndReasoningForEstimate(t *testing.T) {
 
 func TestNewAGYReferencePricingEntries(t *testing.T) {
 	cases := []struct {
-		model string
-		want  float64
+		model      string
+		want       float64
+		wantCached float64
 	}{
-		{"gemini-4-hydrogen-high", 2.80},
-		{"gemini-4-hydrogen-xhigh", 2.80},
-		{"gemini-4-neon-low", 14.00},
-		{"gemini-4-neon-medium", 14.00},
-		{"gemini-4-neon-xhigh", 14.00},
+		{model: "gemini-4-hydrogen-high", want: 2.80},
+		{model: "gemini-4-hydrogen-xhigh", want: 2.80},
+		{model: "gemini-helium-low", want: 9.00, wantCached: 0.075},
+		{model: "gemini-helium-medium", want: 9.00, wantCached: 0.075},
+		{model: "gemini-helium-high", want: 9.00, wantCached: 0.075},
+		{model: "gemini-helium-xhigh", want: 9.00, wantCached: 0.075},
+		{model: "gemini-4-neon-low", want: 14.00},
+		{model: "gemini-4-neon-medium", want: 14.00},
+		{model: "gemini-4-neon-xhigh", want: 14.00},
 	}
 	for _, tc := range cases {
 		t.Run(tc.model, func(t *testing.T) {
 			got, ok := EstimateCostUSD("agy", tc.model, 1000000, 0, 1000000, 0)
 			if !ok || got < tc.want-0.001 || got > tc.want+0.001 {
 				t.Errorf("EstimateCostUSD(agy, %s) = %v, ok=%v; want ~%v", tc.model, got, ok, tc.want)
+			}
+			if tc.wantCached > 0 {
+				cachedCost, cachedOK := EstimateCostUSD("agy", tc.model, 0, 1000000, 0, 0)
+				if !cachedOK || cachedCost < tc.wantCached-0.0001 || cachedCost > tc.wantCached+0.0001 {
+					t.Errorf("EstimateCostUSD(agy, %s, cached=1M) = %v, ok=%v; want ~%v", tc.model, cachedCost, cachedOK, tc.wantCached)
+				}
 			}
 		})
 	}

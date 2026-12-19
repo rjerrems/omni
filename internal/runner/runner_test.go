@@ -190,32 +190,32 @@ func TestRunnerAGYSubprocessEffort(t *testing.T) {
 		wantModel     string
 	}{
 		{
-			name:          "model_hydrogen_effort_high",
-			req:           Request{Prompt: "hi", Provider: "agy", Model: "hydrogen", Effort: "high", NoFallback: true},
-			wantModelArg:  "gemini-4-hydrogen-high",
+			name:          "model_helium_effort_high",
+			req:           Request{Prompt: "hi", Provider: "agy", Model: "helium", Effort: "high", NoFallback: true},
+			wantModelArg:  "gemini-helium-high",
 			wantEffortArg: false,
-			wantModel:     "gemini-4-hydrogen-high",
+			wantModel:     "gemini-helium-high",
 		},
 		{
-			name:          "model_hydrogen_effort_xhigh",
-			req:           Request{Prompt: "hi", Provider: "agy", Model: "hydrogen", Effort: "xhigh", NoFallback: true},
-			wantModelArg:  "gemini-4-hydrogen-xhigh",
+			name:          "model_helium_effort_xhigh",
+			req:           Request{Prompt: "hi", Provider: "agy", Model: "helium", Effort: "xhigh", NoFallback: true},
+			wantModelArg:  "gemini-helium-xhigh",
 			wantEffortArg: false,
-			wantModel:     "gemini-4-hydrogen-xhigh",
+			wantModel:     "gemini-helium-xhigh",
 		},
 		{
 			name:          "default_model_effort_low",
 			req:           Request{Prompt: "hi", Provider: "agy", Effort: "low", NoFallback: true},
-			wantModelArg:  "gemini-4-hydrogen-low",
+			wantModelArg:  "gemini-helium-low",
 			wantEffortArg: false,
-			wantModel:     "gemini-4-hydrogen-low",
+			wantModel:     "gemini-helium-low",
 		},
 		{
-			name:          "pinned_suffix_hydrogen_low_effort_high",
-			req:           Request{Prompt: "hi", Provider: "agy", Model: "hydrogen-low", Effort: "high", NoFallback: true},
-			wantModelArg:  "gemini-4-hydrogen-low",
+			name:          "pinned_suffix_helium_low_effort_high",
+			req:           Request{Prompt: "hi", Provider: "agy", Model: "helium-low", Effort: "high", NoFallback: true},
+			wantModelArg:  "gemini-helium-low",
 			wantEffortArg: false,
-			wantModel:     "gemini-4-hydrogen-low",
+			wantModel:     "gemini-helium-low",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,14 +273,14 @@ func TestRunAGYOmittedEffortPreservesModelAndQuota(t *testing.T) {
 		model     string
 		wantModel string
 	}{
-		{name: "balanced tier omitted effort", tier: "balanced", model: "", wantModel: "gemini-4-hydrogen-medium"},
+		{name: "balanced tier omitted effort", tier: "balanced", model: "", wantModel: "gemini-helium-medium"},
 		{name: "deep tier omitted effort", tier: "deep", model: "", wantModel: "gemini-4-neon-high"},
 		{name: "neon-medium alias omitted effort", tier: "balanced", model: "neon-medium", wantModel: "gemini-4-neon-medium"},
-		{name: "hydrogen alias omitted effort", tier: "balanced", model: "hydrogen", wantModel: "gemini-4-hydrogen-low"},
+		{name: "helium alias omitted effort", tier: "balanced", model: "helium", wantModel: "gemini-helium-low"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
-			if err := store.Record(context.Background(), "agy", "gemini-4-hydrogen-high", quota.RateLimited, "", time.Now()); err != nil {
+			if err := store.Record(context.Background(), "agy", "gemini-helium-high", quota.RateLimited, "", time.Now()); err != nil {
 				t.Fatalf("record quota cooldown: %v", err)
 			}
 
@@ -1616,7 +1616,7 @@ func TestRoleTierSuffixesHonoredAcrossRunReviewDual(t *testing.T) {
 	cfg := provider.DefaultModelConfig()
 	agy := cfg.ProviderModels["agy"]
 	agy.RoleTiers = map[string]map[string]string{
-		"builder": {"deep": "gemini-4-neon-medium", "fast": "gemini-4-hydrogen-medium"},
+		"builder": {"deep": "gemini-4-neon-medium", "fast": "gemini-helium-medium"},
 		"review":  {"balanced": "gemini-4-neon-medium", "deep": "gemini-4-neon-xhigh", "fast": "gemini-4-neon-medium"},
 		"dual":    {"deep": "gemini-4-neon-xhigh", "fast": "gemini-4-neon-medium"},
 	}
@@ -1655,7 +1655,7 @@ func TestRoleTierSuffixesHonoredAcrossRunReviewDual(t *testing.T) {
 			wantEffort string
 		}{
 			{"builder deep medium", "deep", "", "", "gemini-4-neon-medium", "medium"},
-			{"builder fast medium", "fast", "", "", "gemini-4-hydrogen-medium", "medium"},
+			{"builder fast medium", "fast", "", "", "gemini-helium-medium", "medium"},
 			{"explicit effort overrides", "deep", "", "high", "gemini-4-neon-high", "high"},
 			{"explicit model falls back to tier default", "deep", "neon", "", "gemini-4-neon-high", "high"},
 		} {
