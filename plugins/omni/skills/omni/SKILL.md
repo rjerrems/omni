@@ -15,7 +15,7 @@ description: >-
 2. Select the workflow and tier using §2.
 3. Execute with `--format report` for detail or `--format summary` for gating. Capture the run ID.
 4. Inspect the result and verify the worktree and checks for the task. Recover from non-zero exits using §4.
-5. Report the `Run ID` for human blind outcome tagging, or tag only when the user requests or confirms the ground-truth outcome (§7).
+5. Attach `Omni-Workflow: wf-<hex16>` trailers (from `omni runs list --json`) on commits produced by `omni refine`, and record or prompt for blind outcome tags per §7.
 
 See [recipes-and-verify.md](references/recipes-and-verify.md) for commands, recovery, and Go `--verify` patterns, and [routing-and-failover.md](references/routing-and-failover.md) for provider policy, the optional decider, and experiment reporting.
 
@@ -109,6 +109,10 @@ omni runs tag <run_id|last|wf-<hex16>> --outcome shipped|reverted|checked_clean|
 ```
 
 - `omni runs tag` records **human ground-truth outcomes** (`human_outcome`) for experiment ship/kill decisions over a consistent follow-up window. Agents must **not** self-tag `checked_clean` or `critic_ok` on their own in-session work (no follow-up window, biases rates).
-- Run `omni runs tag` only when the user explicitly requests it or confirms the ground-truth outcome (or records `shipped`/`reverted` on a user-confirmed merge/commit or revert); otherwise, report the `Run ID` (and optionally `omni runs tag <run_id> --outcome ...`) for the human to run blind after their follow-up window.
-- Record clean outcomes as consistently as failures, use the same follow-up window, and never inspect experiment arms before tagging. Tag each independent dimension when known: disposition (`shipped|reverted`), correctness (`checked_clean|silent_bug`), and critic quality (`critic_ok|critic_noise`); the latest tag per dimension wins.
-- Prefer an explicit run ID when sessions overlap. `last` is accepted and `latest` is rejected. A known `wf-<hex16>` works without a saved run. Tagging requires telemetry enabled and a non-empty `workflow_id`, accepts only the six labels, and leaves saved run files untouched.
+- **Commit trailers (`Omni-Workflow:`):** After `omni refine` converges, fetch its `workflow_id` (`wf-<hex16>`) via `omni runs list --limit N --json` (which never reveals experiment arms) and include an `Omni-Workflow: wf-<hex16>` Git trailer on the commit message (one per slice for multi-slice commits). Using `wf-<hex16>` keeps runs taggable even after the 50-run file cap rotates out.
+- **Disposition (`shipped` / `reverted`):** On user-confirmed commits, merges, or reverts, ensure the workflow IDs are tagged (`shipped` or `reverted`). When a `post-commit` Git hook is installed to parse `Omni-Workflow:` trailers and `git revert` targets, disposition tags are emitted automatically; otherwise run `omni runs tag <wf-id> --outcome shipped|reverted` once the user confirms the commit or revert.
+- **High-signal 1-click triage prompts (no nagging):** Only offer a quick 1-click confirmation prompt when the user is already making a judgment:
+  1. **`critic_ok` vs. `critic_noise`:** When `refine` hits `max_rounds` or the user triages `review` findings.
+  2. **`silent_bug`:** When a holistic `omni review --git-diff --tier deep` surfaces a real bug on an already-converged `refine` slice that the user confirms to fix, or when fixing a bug introduced by a commit with an `Omni-Workflow:` trailer.
+- **Blindness & symmetric denominator:** Record clean outcomes (`checked_clean`) as consistently as failures over the same follow-up window (e.g., via a periodic blind audit of 3–10 day old `Omni-Workflow:` commits), and never inspect or disclose experiment arms before tagging. Tag each independent dimension when known: disposition (`shipped|reverted`), correctness (`checked_clean|silent_bug`), and critic quality (`critic_ok|critic_noise`); the latest tag per dimension wins.
+- Prefer an explicit `wf-<hex16>` or `run_id` when sessions overlap. `last` is accepted and `latest` is rejected. A known `wf-<hex16>` works without a saved run. Tagging requires telemetry enabled and a non-empty `workflow_id`, accepts only the six labels, and leaves saved run files untouched.
