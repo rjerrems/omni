@@ -12,12 +12,12 @@
       "agy": "gemini-helium-low"
     },
     "balanced": {
-      "claude": "claude-sonnet-5-5",
+      "claude": "claude-sonnet-5-6",
       "codex": "gpt-6.2-sol",
       "agy": "gemini-helium-medium"
     },
     "deep": {
-      "claude": "claude-opus-5-5",
+      "claude": "claude-opus-5-6",
       "codex": "gpt-6.3-astra",
       "agy": "gemini-4-neon-high"
     }
@@ -110,11 +110,11 @@
   },
   "provider_models": {
     "claude": {
-      "default_model": "claude-sonnet-5-5",
+      "default_model": "claude-sonnet-5-6",
       "allowed_models": [
         "claude-haiku-5-5",
-        "claude-sonnet-5-5",
-        "claude-opus-5-5"
+        "claude-sonnet-5-6",
+        "claude-opus-5-6"
       ],
       "allowed_prefixes": [
         "claude-"
@@ -127,15 +127,21 @@
       },
       "role_tiers": {
         "critic": {
-          "balanced": "claude-opus-5-5"
+          "balanced": "claude-opus-5-6"
         }
       },
       "aliases": {
-        "sonnet": "claude-sonnet-5-5",
+        "sonnet": "claude-sonnet-5-6",
+        "sonnet-5.6": "claude-sonnet-5-6",
+        "sonnet-5-6": "claude-sonnet-5-6",
+        "claude-sonnet-5-6": "claude-sonnet-5-6",
+        "opus": "claude-opus-5-6",
+        "opus-5.6": "claude-opus-5-6",
+        "opus-5-6": "claude-opus-5-6",
+        "claude-opus-5-6": "claude-opus-5-6",
         "sonnet-5.5": "claude-sonnet-5-5",
         "sonnet-5-5": "claude-sonnet-5-5",
         "claude-sonnet-5-5": "claude-sonnet-5-5",
-        "opus": "claude-opus-5-5",
         "opus-5.5": "claude-opus-5-5",
         "opus-5-5": "claude-opus-5-5",
         "claude-opus-5-5": "claude-opus-5-5",

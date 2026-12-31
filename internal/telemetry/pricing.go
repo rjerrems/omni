@@ -34,6 +34,8 @@ var ReferencePricing = map[string]ModelPricing{
 	"claude/claude-haiku-5-5":      {UncachedInputPer1M: 1.00, CachedInputPer1M: 0.10, OutputPer1M: 5.00},
 	"claude/claude-sonnet-5-5":     {UncachedInputPer1M: 3.00, CachedInputPer1M: 0.30, OutputPer1M: 15.00},
 	"claude/claude-opus-5-5":       {UncachedInputPer1M: 5.00, CachedInputPer1M: 0.50, OutputPer1M: 25.00},
+	"claude/claude-sonnet-5-6":     {UncachedInputPer1M: 2.00, CachedInputPer1M: 0.10, OutputPer1M: 10.00},
+	"claude/claude-opus-5-6":       {UncachedInputPer1M: 4.00, CachedInputPer1M: 0.20, OutputPer1M: 20.00},
 	"agy/gemini-4-carbon-high":     {UncachedInputPer1M: 2.00, CachedInputPer1M: 0.20, OutputPer1M: 12.00},
 	"agy/gemini-4-neon-low":        {UncachedInputPer1M: 2.00, CachedInputPer1M: 0.20, OutputPer1M: 12.00},
 	"agy/gemini-4-neon-medium":     {UncachedInputPer1M: 2.00, CachedInputPer1M: 0.20, OutputPer1M: 12.00},

@@ -85,13 +85,23 @@ func TestClaudeModelAllowlist(t *testing.T) {
 		wantModel string
 		valid     bool
 	}{
-		{"", "claude-sonnet-5-5", true},
-		{"sonnet", "claude-sonnet-5-5", true},
-		{"opus", "claude-opus-5-5", true},
+		{"", "claude-sonnet-5-6", true},
+		{"sonnet", "claude-sonnet-5-6", true},
+		{"sonnet-5.6", "claude-sonnet-5-6", true},
+		{"sonnet-5-6", "claude-sonnet-5-6", true},
+		{"claude-sonnet-5-6", "claude-sonnet-5-6", true},
+		{"opus", "claude-opus-5-6", true},
+		{"opus-5.6", "claude-opus-5-6", true},
+		{"opus-5-6", "claude-opus-5-6", true},
+		{"claude-opus-5-6", "claude-opus-5-6", true},
 		{"haiku", "claude-haiku-5-5", true},
-		{"sonnet-5.5", "claude-sonnet-5-5", true},
-		{"opus-5-5", "claude-opus-5-5", true},
+		{"haiku-5.5", "claude-haiku-5-5", true},
+		{"haiku-5-5", "claude-haiku-5-5", true},
 		{"claude-haiku-5-5", "claude-haiku-5-5", true},
+		{"sonnet-5.5", "claude-sonnet-5-5", true},
+		{"sonnet-5-5", "claude-sonnet-5-5", true},
+		{"opus-5.5", "claude-opus-5-5", true},
+		{"opus-5-5", "claude-opus-5-5", true},
 		{"claude-sonnet-5-5", "claude-sonnet-5-5", true},
 		{"claude-opus-5-5", "claude-opus-5-5", true},
 		{"claude-sonnet-4-6", "claude-sonnet-4-6", true},
@@ -118,6 +128,17 @@ func TestClaudeModelAllowlist(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("empty configured default uses Sonnet fallback", func(t *testing.T) {
+		cfg := DefaultModelConfig()
+		claudePM := cfg.ProviderModels["claude"]
+		claudePM.DefaultModel = ""
+		cfg.ProviderModels["claude"] = claudePM
+
+		if model, err := ResolveClaudeModelWithConfig(&cfg, ""); err != nil || model != "claude-sonnet-5-6" {
+			t.Fatalf("ResolveClaudeModelWithConfig with empty default = %q, %v; want claude-sonnet-5-6", model, err)
+		}
+	})
 
 	t.Run("narrowed AllowedModels override rejects unlisted claude models", func(t *testing.T) {
 		cfg := DefaultModelConfig()
@@ -246,7 +267,7 @@ func TestClaudeModelUsageAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			command := fakeCommand(t, "cat >/dev/null\nprintf '%s' '"+tc.json+"'\n")
-			result := (Claude{Command: command, Config: tc.cfg}).Execute(context.Background(), Request{Prompt: "hello", Model: "sonnet"})
+			result := (Claude{Command: command, Config: tc.cfg}).Execute(context.Background(), Request{Prompt: "hello", Model: "claude-sonnet-5-5"})
 			if (result.Error != nil && result.Error.Class != tc.class) || (result.Error == nil && tc.class != "") {
 				t.Fatalf("result %+v", result)
 			}
@@ -615,7 +636,7 @@ func TestClaudeModelUsageDatedSuffix(t *testing.T) {
 		command := fakeCommand(t, fmt.Sprintf("printf '%%s\\n' \"$@\" > %s\nenv > %s\ncat >/dev/null\nprintf '%%s' '%s'\n",
 			argsFile, envFile, `{"result":"{}","modelUsage":`+usage+`}`))
 		command.Env = env
-		got := (Claude{Command: command, Config: cfg}).Execute(context.Background(), Request{Model: "sonnet", Prompt: "test"})
+		got := (Claude{Command: command, Config: cfg}).Execute(context.Background(), Request{Model: "claude-sonnet-5-5", Prompt: "test"})
 		if accepted := got.Error == nil; accepted != accept {
 			t.Fatalf("accepted = %v (err %v), want %v", accepted, got.Error, accept)
 		}
@@ -1338,7 +1359,7 @@ func TestNarrowedAllowlistRejectsInheritedAliasesAndDefaults(t *testing.T) {
 		claudePM := cfg.ProviderModels["claude"]
 		claudePM.AllowedPrefixes = []string{}
 		claudePM.AllowedModels = []string{"claude-haiku-5-5"}
-		// Leave DefaultModel ("claude-sonnet-5-5") and inherited aliases ("sonnet", "opus", "haiku") intact.
+		// Narrow the allowlist while retaining the inherited default and aliases.
 		cfg.ProviderModels["claude"] = claudePM
 
 		if got, err := claudeModelWithConfig(&cfg, "haiku"); err != nil || got != "claude-haiku-5-5" {

@@ -42,7 +42,7 @@ func TestExamplesModelConfigs(t *testing.T) {
 				"codex":  {"claude"},
 			},
 			wantDefaultModels: map[string]string{
-				"claude": "claude-sonnet-5-5",
+				"claude": "claude-sonnet-5-6",
 				"codex":  "gpt-6.2-sol",
 			},
 			wantRoleCandidates: []string{"claude", "codex", "agy"},
@@ -68,7 +68,7 @@ func TestExamplesModelConfigs(t *testing.T) {
 				"agy":    {"claude", "codex"},
 			},
 			wantDefaultModels: map[string]string{
-				"claude": "claude-sonnet-5-5",
+				"claude": "claude-sonnet-5-6",
 				"codex":  "gpt-6.2-sol",
 				"agy":    "gemini-helium-medium",
 			},
@@ -238,8 +238,8 @@ func TestExamplesModelConfigs(t *testing.T) {
 				if cfg.RoutingPriors["coding"]["complex"]["codex"] != 2 || cfg.RoutingPriors["coding"]["complex"]["claude"] != 1 || cfg.RoutingPriors["reasoning"]["medium"]["claude"] != 2 || cfg.RoutingPriors["reasoning"]["medium"]["codex"] != 1 {
 					t.Errorf("RoutingPriors = %v, want coding/complex/{codex:2,claude:1} and reasoning/medium/{claude:2,codex:1}", cfg.RoutingPriors)
 				}
-				if got := cfg.ProviderModels["claude"].RoleTiers["critic"]["balanced"]; got != "claude-opus-5-5" {
-					t.Errorf("claude RoleTiers[critic][balanced] = %q, want claude-opus-5-5", got)
+				if got := cfg.ProviderModels["claude"].RoleTiers["critic"]["balanced"]; got != "claude-opus-5-6" {
+					t.Errorf("claude RoleTiers[critic][balanced] = %q, want claude-opus-5-6", got)
 				}
 				if got := cfg.ProviderModels["claude"].RoleAllowedPrefixes["critic"]; !slices.Equal(got, []string{"claude-sonnet-", "claude-opus-"}) {
 					t.Errorf("claude RoleAllowedPrefixes[critic] = %v, want [claude-sonnet- claude-opus-]", got)
@@ -400,12 +400,12 @@ func TestExamplesQuotaState(t *testing.T) {
 			t.Errorf("Prefixes key %q, want <provider>:<64 lowercase hex digits>", key)
 			continue
 		}
-		if strings.HasPrefix(key, "claude:") && p.Model == "claude-sonnet-5-5" && !p.Until.IsZero() {
+		if strings.HasPrefix(key, "claude:") && p.Model == "claude-sonnet-5-6" && !p.Until.IsZero() {
 			hasClaudeAffinity = true
 		}
 	}
 	if !hasClaudeAffinity {
-		t.Errorf("Prefixes = %+v, want a Claude affinity for claude-sonnet-5-5 with non-zero Until", state.Prefixes)
+		t.Errorf("Prefixes = %+v, want a Claude affinity for claude-sonnet-5-6 with non-zero Until", state.Prefixes)
 	}
 	claudeWindows, ok := state.Windows["claude"]
 	if !ok || len(claudeWindows) < 2 {

@@ -217,6 +217,34 @@ func TestClaude55ReferencePricing(t *testing.T) {
 	}
 }
 
+func TestClaude56ReferencePricing(t *testing.T) {
+	for _, tc := range []struct {
+		model      string
+		wantInput  float64
+		wantCached float64
+		wantOutput float64
+	}{
+		{"claude-sonnet-5-6", 2.00, 0.10, 10.00},
+		{"claude-opus-5-6", 4.00, 0.20, 20.00},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			got, ok := EstimateCostUSD("claude", tc.model, 1_000_000, 0, 0, 0)
+			if !ok || !near(got, tc.wantInput, 1e-9) {
+				t.Errorf("uncached input cost = %v, ok = %v, want %v", got, ok, tc.wantInput)
+			}
+			got, ok = EstimateCostUSD("claude", tc.model, 0, 1_000_000, 0, 0)
+			if !ok || !near(got, tc.wantCached, 1e-9) {
+				t.Errorf("cached input cost = %v, ok = %v, want %v", got, ok, tc.wantCached)
+			}
+			// Claude output already includes reasoning tokens.
+			got, ok = EstimateCostUSD("claude", tc.model, 0, 0, 1_000_000, 1_000_000)
+			if !ok || !near(got, tc.wantOutput, 1e-9) {
+				t.Errorf("output+reasoning cost = %v, ok = %v, want %v", got, ok, tc.wantOutput)
+			}
+		})
+	}
+}
+
 func TestStatsHelpers(t *testing.T) {
 	if lo, hi := WilsonCI(0, 0); lo != 0 || hi != 0 {
 		t.Errorf("wilson empty = %v %v", lo, hi)

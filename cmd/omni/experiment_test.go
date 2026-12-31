@@ -339,7 +339,7 @@ func TestRefineCriticTierAutoPairRoutingCLI(t *testing.T) {
 		t.Fatal("no prompt for pair:codex_builder arm")
 	}
 	store := &quota.Store{Path: e.quota}
-	for _, m := range []string{"claude-sonnet-5-5", "claude-opus-5-5"} {
+	for _, m := range []string{"claude-sonnet-5-6", "claude-opus-5-6"} {
 		if err := store.Record(context.Background(), "claude", m, quota.QuotaExhausted, "", time.Now()); err != nil {
 			t.Fatal(err)
 		}

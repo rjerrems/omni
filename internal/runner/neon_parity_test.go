@@ -241,8 +241,8 @@ func TestDualNeonDeepBranchesAndSynthesis(t *testing.T) {
 		if !hasClaude {
 			t.Fatalf("expected claude branch, got results: %+v", got.Results)
 		}
-		if claudeBranch.Model != "claude-opus-5-5" {
-			t.Errorf("expected claude model claude-opus-5-5, got %s", claudeBranch.Model)
+		if claudeBranch.Model != "claude-opus-5-6" {
+			t.Errorf("expected claude model claude-opus-5-6, got %s", claudeBranch.Model)
 		}
 
 		codexBranch, hasCodex := branchByProvider["codex"]
@@ -625,17 +625,17 @@ func TestRefineNeonCriticEffortAndBuilderAutoTierCap(t *testing.T) {
 			{
 				name:      "omitted tier capped at balanced",
 				tier:      "",
-				wantModel: "claude-sonnet-5-5",
+				wantModel: "claude-sonnet-5-6",
 			},
 			{
 				name:      "auto tier capped at balanced",
 				tier:      "auto",
-				wantModel: "claude-sonnet-5-5",
+				wantModel: "claude-sonnet-5-6",
 			},
 			{
 				name:      "explicit deep tier uncapped",
 				tier:      "deep",
-				wantModel: "claude-opus-5-5",
+				wantModel: "claude-opus-5-6",
 			},
 		}
 

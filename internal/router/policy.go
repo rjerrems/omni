@@ -675,7 +675,7 @@ func inferProviderFromModel(cfg *provider.ModelConfig, model string) string {
 	case strings.HasPrefix(model, "claude-"):
 		return "claude"
 	default:
-		if _, _, ok := (&resolvedCfg).ResolveProviderModel("claude", model, "claude-sonnet-5-5"); ok {
+		if _, _, ok := (&resolvedCfg).ResolveProviderModel("claude", model, "claude-sonnet-5-6"); ok {
 			return "claude"
 		}
 		return ""

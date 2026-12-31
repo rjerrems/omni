@@ -878,7 +878,7 @@ func TestRouteSnapshotsQuotaAfterSemanticClassification(t *testing.T) {
 				return decision2.Response{}, errors.New("unexpected decision request")
 			}
 			// Simulate a concurrent workflow recording a cooldown during the Vertex call.
-			if err := store.Record(ctx, "claude", "claude-sonnet-5-5", quota.RateLimited, "", time.Now()); err != nil {
+			if err := store.Record(ctx, "claude", "claude-sonnet-5-6", quota.RateLimited, "", time.Now()); err != nil {
 				return decision2.Response{}, err
 			}
 			return semanticResult(semanticTaskAnswers()), nil

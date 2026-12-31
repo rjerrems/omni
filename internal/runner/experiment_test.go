@@ -13,6 +13,7 @@ import (
 	"github.com/rjerrems/omni/internal/experiment"
 	"github.com/rjerrems/omni/internal/provider"
 	"github.com/rjerrems/omni/internal/quota"
+	"github.com/rjerrems/omni/internal/router"
 	"github.com/rjerrems/omni/internal/telemetry"
 )
 
@@ -326,8 +327,8 @@ func TestRefinePairRoutingAB(t *testing.T) {
 		const discordant = "research and synthesize architecture options"
 		prompt := promptForArm(t, dir, ExperimentPairRoutingAB, discordant, "pair:codex_builder")
 		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
-		for _, m := range []string{"claude-sonnet-5-5", "claude-opus-5-5"} {
-			if err := store.Record(context.Background(), "claude", m, quota.QuotaExhausted, "", time.Now()); err != nil {
+		for _, m := range []string{"claude-sonnet-5-6", "claude-opus-5-6"} {
+			if err := store.Record(context.Background(), "claude", m, quota.RateLimited, "", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -339,6 +340,27 @@ func TestRefinePairRoutingAB(t *testing.T) {
 		prepareRefineExperiment(context.Background(), &probe, &probeReq)
 		if probeReq.ineligibleReason != "" || !probe.expEnrolled || probe.expClaudeAvailable || !probe.expAgyDeepCriticAvailable {
 			t.Fatalf("probe: reason=%q enrolled=%v claude=%v agyDeep=%v default=%q", probeReq.ineligibleReason, probe.expEnrolled, probe.expClaudeAvailable, probe.expAgyDeepCriticAvailable, probe.expDefaultBuilder)
+		}
+		// Model-specific Sonnet/Opus cooldowns must leave fast-tier Claude
+		// (claude-haiku-5-5) eligible as a builder candidate.
+		snapshot, err := store.Snapshot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fastCands, err := router.Candidates(router.ClassifyText(prompt), router.Options{
+			Config: probeRunner.modelConfig(), Role: "builder", Tier: "fast", Sandbox: "workspace-write",
+		}, snapshot, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		haikuEligible := false
+		for _, c := range fastCands {
+			if c.Provider == "claude" && c.Model == "claude-haiku-5-5" {
+				haikuEligible = true
+			}
+		}
+		if !haikuEligible {
+			t.Fatalf("fast builder candidates = %+v, want claude/claude-haiku-5-5 eligible", fastCands)
 		}
 		agy := executorFunc(func(_ context.Context, req provider.Request) provider.Result {
 			if req.Schema != nil {
@@ -371,7 +393,7 @@ func TestRefinePairRoutingAB(t *testing.T) {
 	t.Run("claude cooled down with default codex builder skips as already_codex", func(t *testing.T) {
 		dir := workflowRepo(t)
 		store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
-		for _, m := range []string{"claude-sonnet-5-5", "claude-opus-5-5"} {
+		for _, m := range []string{"claude-sonnet-5-6", "claude-opus-5-6"} {
 			if err := store.Record(context.Background(), "claude", m, quota.QuotaExhausted, "", time.Now()); err != nil {
 				t.Fatal(err)
 			}

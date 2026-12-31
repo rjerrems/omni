@@ -428,12 +428,12 @@ func TestRefineCriticModel(t *testing.T) {
 		{name: "historical Carbon rejected", builder: "claude", criticModel: "carbon", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "historical Flash rejected", criticModel: "flash-high", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "historical Gemini rejected", criticModel: "gemini-4-argon-high", wantCode: 2, wantError: "unsupported agy model"},
-		{name: "Claude alias", builder: "codex", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-5"},
+		{name: "Claude alias", builder: "codex", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-6"},
 		{name: "Claude prefix model", builder: "codex", criticModel: "claude-sonnet-4-5", wantFamily: "claude", wantModel: "claude-sonnet-4-5"},
 		{name: "same family", builder: "claude", criticModel: "opus", wantCode: 2, wantError: "orthogonal provider family"},
 		{name: "same blocked family", builder: "claude", criticModel: "opus", blockBuilder: true, wantCode: 2, wantError: "orthogonal provider family"},
 		{name: "inferred builder", builderModel: "gpt-6.1-sol", criticModel: "gpt-6-astra", wantCode: 2, wantError: "orthogonal provider family"},
-		{name: "automatic builder", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-5"},
+		{name: "automatic builder", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-6"},
 		{name: "unknown model", builder: "claude", criticModel: "unknown", wantCode: 2, wantError: "unknown provider or model"},
 		{name: "unsupported model", builder: "codex", criticModel: "claude-sonnet-4-5", cfg: &narrowedClaude, wantCode: 2, wantError: "unsupported claude model"},
 	} {
@@ -642,8 +642,8 @@ func TestRefineDefaultCodingPairingAndDegradedVerify(t *testing.T) {
 			if !got.OK || got.ReturnCode != 0 || got.StopReason != "converged" {
 				t.Fatalf("Refine() = %+v; want convergence", got)
 			}
-			if got.Builder != "claude" || builderModel != "claude-sonnet-5-5" {
-				t.Errorf("builder = %s/%s; want claude/claude-sonnet-5-5", got.Builder, builderModel)
+			if got.Builder != "claude" || builderModel != "claude-sonnet-5-6" {
+				t.Errorf("builder = %s/%s; want claude/claude-sonnet-5-6", got.Builder, builderModel)
 			}
 			if got.Critic != "codex" || criticModel != "gpt-6.2-sol" {
 				t.Errorf("critic = %s/%s; want codex/gpt-6.2-sol", got.Critic, criticModel)

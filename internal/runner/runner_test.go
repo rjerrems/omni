@@ -127,7 +127,7 @@ func TestCancellationStopsFailover(t *testing.T) {
 
 func TestKnownQuotaSkipsPrimary(t *testing.T) {
 	store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
-	if err := store.Record(context.Background(), "claude", "claude-sonnet-5-5", quota.QuotaExhausted, "", time.Now()); err != nil {
+	if err := store.Record(context.Background(), "claude", "claude-sonnet-5-6", quota.QuotaExhausted, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	r := &Runner{Store: store, Providers: map[string]Executor{"codex": executorFunc(func(context.Context, provider.Request) provider.Result { return provider.Result{Response: "ok"} })}}

@@ -826,7 +826,7 @@ printf '%s' "$model" > ` + modelFile + "\n"
 			name:     "claude injected rejects active model",
 			provider: "claude",
 			cfg:      &custom,
-			req:      Request{Prompt: "hi", Model: "claude-sonnet-5-5"},
+			req:      Request{Prompt: "hi", Model: "claude-sonnet-5-6"},
 			wantErr:  true,
 		},
 		{
@@ -834,7 +834,7 @@ printf '%s' "$model" > ` + modelFile + "\n"
 			provider:  "claude",
 			cfg:       nil,
 			req:       Request{Prompt: "hi"},
-			wantModel: "claude-sonnet-5-5",
+			wantModel: "claude-sonnet-5-6",
 		},
 		{
 			name:      "codex injected default",

@@ -623,7 +623,7 @@ func TestModelsSyncWritesOnlyOverrides(t *testing.T) {
 						"allowed_models":[],
 						"allowed_prefixes":[],
 						"role_tiers":{"critic":{"balanced":"claude-opus-5-5"}},
-						"aliases":{"sonnet":"claude-sonnet-5-5","custom-opus":"claude-opus-5-5"}
+						"aliases":{"sonnet":"claude-sonnet-5-6","custom-opus":"claude-opus-5-5"}
 					},
 					"codex": {"default_model":"gpt-6.2-sol"}
 				},
