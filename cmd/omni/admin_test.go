@@ -1130,6 +1130,55 @@ echo "disabled-cli 0.0.1"`)
 	}
 }
 
+func TestStatusDoesNotExecuteUnknownProvider(t *testing.T) {
+	for _, tc := range []struct{ name, provider string }{
+		{"relative path", "tools/helper"},
+		{"bare name on PATH", "helper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			toolsDir := filepath.Join(dir, "tools")
+			if err := os.Mkdir(toolsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(dir, "probed")
+			writeFakeCLI(t, toolsDir, "helper", `echo probed > "`+marker+`"`)
+			modelsPath := filepath.Join(dir, "models.json")
+			cfg := provider.DefaultModelConfig()
+			cfg.Providers = []string{tc.provider}
+			data, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(modelsPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// A relative name survives provider-name lowercasing of temp paths.
+			t.Chdir(dir)
+			t.Setenv("PATH", toolsDir)
+
+			var stdout, stderr bytes.Buffer
+			code := runMain(context.Background(), []string{"status", "--models-file", modelsPath, "--quota-file", filepath.Join(dir, "quota.json")}, strings.NewReader(""), &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("status exit = %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+			}
+			var report struct {
+				CLIs map[string]CLIStatus `json:"clis"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			want := CLIStatus{Hint: `unknown provider CLI "` + tc.provider + `"`}
+			if got := report.CLIs[tc.provider]; got != want {
+				t.Errorf("status = %+v, want %+v", got, want)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("unknown provider was executed (stat err=%v)", err)
+			}
+		})
+	}
+}
+
 func TestModelsSyncClaudeAllowedModelsRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	modelsPath := filepath.Join(dir, "models.json")

@@ -254,11 +254,11 @@ func (s *HumanOutcomeSummary) add(tags map[string]humanOutcomeTag) {
 // GenerateReport aggregates the given events files (and their ".1" rotated
 // siblings when present). It errors only when none of the inputs exist.
 func GenerateReport(paths []string, since time.Duration, now time.Time) (Report, error) {
-	rep, _, err := generateReport(paths, since, now)
+	rep, _, _, err := generateReport(paths, since, now)
 	return rep, err
 }
 
-func generateReport(paths []string, since time.Duration, now time.Time) (Report, humanOutcomeIndex, error) {
+func generateReport(paths []string, since time.Duration, now time.Time) (Report, humanOutcomeIndex, map[string]time.Time, error) {
 	var rep Report
 	var events []reportEvent
 	found := false
@@ -269,18 +269,18 @@ func generateReport(paths []string, since time.Duration, now time.Time) (Report,
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				return rep, nil, fmt.Errorf("open telemetry file: %w", err)
+				return rep, nil, nil, fmt.Errorf("open telemetry file: %w", err)
 			}
 			found = true
 			err = readEvents(f, &events, &rep.DataQuality)
 			f.Close()
 			if err != nil {
-				return rep, nil, fmt.Errorf("read %s: %w", candidate, err)
+				return rep, nil, nil, fmt.Errorf("read %s: %w", candidate, err)
 			}
 		}
 	}
 	if !found {
-		return rep, nil, fmt.Errorf("telemetry file not found: %s", strings.Join(paths, ", "))
+		return rep, nil, nil, fmt.Errorf("telemetry file not found: %s", strings.Join(paths, ", "))
 	}
 
 	// Index tags independently of workflow events. The window selects workflows
@@ -294,14 +294,15 @@ func generateReport(paths []string, since time.Duration, now time.Time) (Report,
 			continue
 		}
 		if e.env.Type == EventHumanOutcome {
-			if p := e.env.HumanOutcome; p != nil && IsValidHumanOutcome(p.Outcome) {
+			if Validate(e.env) == nil {
 				if tags[id] == nil {
 					tags[id] = map[string]humanOutcomeTag{}
 				}
-				dim := HumanOutcomeDimension(p.Outcome)
+				outcome := e.env.HumanOutcome.Outcome
+				dim := HumanOutcomeDimension(outcome)
 				// Equal timestamps use stream order, with .1 read before the current file.
 				if prev, ok := tags[id][dim]; !ok || !e.ts.Before(prev.ts) {
-					tags[id][dim] = humanOutcomeTag{outcome: p.Outcome, ts: e.ts, seq: i}
+					tags[id][dim] = humanOutcomeTag{outcome: outcome, ts: e.ts, seq: i}
 				}
 			}
 			continue
@@ -754,13 +755,13 @@ func generateReport(paths []string, since time.Duration, now time.Time) (Report,
 	if len(preflightExcl) > 0 {
 		rep.PreflightExclusions = sortAndCapExclusions(preflightExcl)
 	}
-	return rep, tags, nil
+	return rep, tags, wfTime, nil
 }
 
 // GenerateReportWithExperiments is GenerateReport plus ledger-backed experiment
 // summaries loaded from experimentsDir (skipped when empty).
 func GenerateReportWithExperiments(paths []string, experimentsDir string, since time.Duration, now time.Time) (Report, error) {
-	rep, tags, err := generateReport(paths, since, now)
+	rep, tags, wfTime, err := generateReport(paths, since, now)
 	if err != nil {
 		return rep, err
 	}
@@ -810,7 +811,13 @@ func GenerateReportWithExperiments(paths []string, experimentsDir string, since 
 			cutoff := now.Add(-since)
 			kept := recs[:0:0]
 			for _, rec := range recs {
-				if ts, perr := time.Parse(time.RFC3339Nano, rec.Timestamp); perr == nil && ts.Before(cutoff) {
+				ts, ok := wfTime[rec.WorkflowID]
+				if !ok {
+					var err error
+					ts, err = time.Parse(time.RFC3339Nano, rec.Timestamp)
+					ok = err == nil
+				}
+				if ok && ts.Before(cutoff) {
 					continue
 				}
 				kept = append(kept, rec)

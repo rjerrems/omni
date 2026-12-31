@@ -98,6 +98,10 @@ func TestRunsTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	invalid, _, err := store.SaveWithWorkflowID(ctx, "run", dir, "customer-project-123", []byte(`{"ok":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	const workflowID = "wf-0123456789abcdef"
 	rec, runFile, err := store.SaveWithWorkflowID(ctx, "refine", dir, workflowID, []byte(`{"ok":true,"arm":"private-arm"}`))
 	if err != nil {
@@ -125,6 +129,7 @@ func TestRunsTag(t *testing.T) {
 		{"invalid outcome", []string{"last", "--outcome=ok"}, "--outcome"},
 		{"malformed workflow ID", []string{"wf-0123456789abcdeF", "--outcome=shipped"}, "invalid run id"},
 		{"legacy record", []string{legacy.RunID, "--outcome=shipped"}, "no workflow_id"},
+		{"invalid saved workflow ID", []string{invalid.RunID, "--outcome", "shipped"}, "saved run has invalid workflow_id"},
 		{"note flag", []string{"last", "--outcome=shipped", "--note=private"}, "flag provided but not defined"},
 		{"missing quota file value", []string{workflowID, "--outcome=shipped", "--quota-file"}, "flag needs an argument"},
 	} {

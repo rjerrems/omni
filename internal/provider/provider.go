@@ -137,9 +137,13 @@ func MergeChildEnv(base []string, trace TraceEnv) []string {
 }
 
 type versionKey struct {
-	path  string
-	mtime int64
-	size  int64
+	execPath   string // invoked path; multicall launchers dispatch on it
+	targetPath string
+	mtime      int64
+	size       int64
+
+	// claudeSubscriptionOnly changes the environment of a claude probe.
+	claudeSubscriptionOnly bool
 }
 
 var versionCache sync.Map // versionKey -> string (failures cached as "")
@@ -158,22 +162,30 @@ const (
 )
 
 // AdapterVersion returns a bounded version slug for the CLI at binaryPath, or
-// "" on error. Results, including completed failures, are cached by resolved
-// path, mtime and size; probes for one binary are serialized. A probe cut short
-// by the caller's context is not cached so it can be retried.
+// "" on error. Results, including completed failures, are cached by invoked
+// path, symlink target, target mtime and size, and Claude scrubbing mode; probes
+// for one key are serialized. A probe cut short by the caller's context is not
+// cached so it can be retried.
 func AdapterVersion(ctx context.Context, binaryPath string) string {
-	resolved, err := exec.LookPath(binaryPath)
+	execPath, err := exec.LookPath(binaryPath)
 	if err != nil {
 		return ""
 	}
-	if real, evalErr := filepath.EvalSymlinks(resolved); evalErr == nil {
-		resolved = real
+	targetPath := execPath
+	if real, evalErr := filepath.EvalSymlinks(execPath); evalErr == nil {
+		targetPath = real
 	}
-	info, err := os.Stat(resolved)
+	info, err := os.Stat(targetPath)
 	if err != nil {
 		return ""
 	}
-	key := versionKey{resolved, info.ModTime().UnixNano(), info.Size()}
+	key := versionKey{execPath: execPath, targetPath: targetPath, mtime: info.ModTime().UnixNano(), size: info.Size()}
+	var env []string // nil inherits the parent environment
+	if strings.EqualFold(filepath.Base(execPath), "claude") {
+		parent := os.Environ()
+		key.claudeSubscriptionOnly = claudeSubscriptionOnly(parent)
+		env = ScrubClaudeEnv(parent)
+	}
 	if cached, ok := versionCache.Load(key); ok {
 		return cached.(string)
 	}
@@ -192,7 +204,7 @@ func AdapterVersion(ctx context.Context, binaryPath string) string {
 	// proc.Run kills the whole process group and bounds Wait, so children that
 	// inherit stdout cannot outlive the timeout.
 	res, err := proc.Run(probeCtx, proc.Spec{
-		Path: resolved, Args: []string{"--version"}, NullStdin: true,
+		Path: execPath, Args: []string{"--version"}, Env: env, NullStdin: true,
 		Grace: versionGrace, OutputLimit: versionOutLimit,
 	})
 	if ctx.Err() != nil {

@@ -186,6 +186,32 @@ func TestGenerateReportDecisionValidation(t *testing.T) {
 	}
 }
 
+func TestGenerateReportIgnoresMixedHumanOutcomePayloads(t *testing.T) {
+	const events = `{"type":"workflow_started","timestamp":"2026-03-01T11:55:00Z","workflow_id":"wf-test","workflow_started":{"subcommand":"refine"}}
+{"type":"human_outcome","timestamp":"2026-03-01T11:58:00Z","workflow_id":"wf-test","human_outcome":{"outcome":"shipped"}}
+`
+	for _, extra := range []string{
+		"workflow_started", "workflow_finished", "route_decided", "attempt_started", "attempt_finished",
+		"verify_finished", "review_observed", "quota_transitioned", "decision_evaluated",
+	} {
+		t.Run(extra, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			mixed := fmt.Sprintf(`{"type":"human_outcome","timestamp":"2026-03-01T11:59:00Z","workflow_id":"wf-test","human_outcome":{"outcome":"reverted"},%q:{}}`, extra)
+			if err := os.WriteFile(path, []byte(events+mixed+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rep, err := GenerateReport([]string{path}, 0, time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := HumanOutcomeSummary{TaggedWorkflows: 1, Shipped: 1}
+			if got := rep.HumanOutcomes; got == nil || *got != want {
+				t.Errorf("human outcomes = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestClaude55ReferencePricing(t *testing.T) {
 	cases := []struct {
 		model string
@@ -513,6 +539,71 @@ func TestGenerateReportWithExperimentsHumanOutcomes(t *testing.T) {
 				if !strings.Contains(formatted, want) {
 					t.Errorf("report text missing %q:\n%s", want, formatted)
 				}
+			}
+		})
+	}
+}
+
+func TestGenerateReportWithExperimentsUsesWorkflowStart(t *testing.T) {
+	base := t.TempDir()
+	store := experiment.Store{Dir: filepath.Join(base, "experiments")}
+	path := filepath.Join(base, "events.jsonl")
+	var events strings.Builder
+	encoder := json.NewEncoder(&events)
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	finished := now.Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	spec, _ := experiment.Lookup(experiment.IDPairRoutingAB)
+	for _, wf := range []struct {
+		id  string
+		age time.Duration
+	}{
+		{"wf-old", 12 * time.Minute},
+		{"wf-recent", 5 * time.Minute},
+	} {
+		for _, env := range []Envelope{
+			{Type: EventWorkflowStarted, Timestamp: now.Add(-wf.age).Format(time.RFC3339Nano), WorkflowStarted: &WorkflowStartedPayload{Subcommand: "refine"}},
+			{Type: EventWorkflowFinished, Timestamp: finished, WorkflowFinished: &WorkflowFinishedPayload{OK: true}},
+			{Type: EventHumanOutcome, Timestamp: now.Format(time.RFC3339Nano), HumanOutcome: &HumanOutcomePayload{Outcome: "shipped"}},
+		} {
+			env.WorkflowID = wf.id
+			if err := encoder.Encode(env); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.AppendOutcome(context.Background(), experiment.OutcomeRecord{
+			Timestamp: finished, WorkflowID: wf.id, ExperimentID: spec.ID, Version: spec.Version,
+			Arm: spec.Arms[0], Subcommand: "refine", OK: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(events.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		since time.Duration
+		want  int
+	}{
+		{"all time", 0, 2},
+		{"last ten minutes", 10 * time.Minute, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep, err := GenerateReportWithExperiments([]string{path}, store.Dir, tc.since, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantReport := HumanOutcomeSummary{TaggedWorkflows: tc.want, Shipped: tc.want}
+			if got := rep.HumanOutcomes; got == nil || *got != wantReport {
+				t.Errorf("report human outcomes = %+v, want %+v", got, wantReport)
+			}
+			if len(rep.ExperimentSummaries) != 1 || len(rep.ExperimentSummaries[0].Arms) == 0 {
+				t.Fatalf("unexpected experiment summaries: %+v", rep.ExperimentSummaries)
+			}
+			wantArm := HumanOutcomeSummary{TaggedTasks: tc.want, Shipped: tc.want}
+			arm := rep.ExperimentSummaries[0].Arms[0]
+			if got := arm.HumanOutcomes; arm.Arm != spec.Arms[0] || arm.Completed != tc.want || got == nil || *got != wantArm {
+				t.Errorf("arm %s completed = %d, human outcomes = %+v, want arm %s with %d completed and %+v", arm.Arm, arm.Completed, got, spec.Arms[0], tc.want, wantArm)
 			}
 		})
 	}

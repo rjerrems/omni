@@ -227,6 +227,58 @@ func TestFormatForCritic(t *testing.T) {
 	}
 }
 
+func TestFormatReplacesNUL(t *testing.T) {
+	const stdout, cleanStdout = "out.go\x00", "out.go�"
+	const stderr, cleanStderr = "err.go\x00", "err.go�"
+	const head, cleanHead = "head.go\x00", "head.go�"
+	const tail, cleanTail = "tail.go\x00", "tail.go�"
+	passing := []Result{{Command: "check", Stdout: stdout, Stderr: stderr}}
+	failing := []Result{{Command: "check", ReturnCode: 1, Stdout: stdout, Stderr: stderr}}
+	truncated := []Result{{Command: "check", ReturnCode: 1, Stdout: head + strings.Repeat("x", promptStreamLimit) + tail}}
+	prompt := func(r []Result) string { return FormatForPrompt(r, true) }
+	for _, tc := range []struct {
+		name    string
+		format  func([]Result) string
+		results []Result
+		want    []string
+	}{
+		{"passing critic", FormatForCritic, passing, []string{cleanStdout, cleanStderr}},
+		{"failing prompt", prompt, failing, []string{cleanStdout, cleanStderr}},
+		{"failing critic", FormatForCritic, failing, []string{cleanStdout, cleanStderr}},
+		{"truncated failing prompt", prompt, truncated, []string{cleanHead, cleanTail, "...[truncated "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.format(tc.results)
+			if strings.ContainsRune(got, 0) {
+				t.Fatalf("NUL not replaced: %q", got)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q in %q", want, got)
+				}
+			}
+		})
+	}
+}
+
+func TestFormatBoundsNULHeavyFailingStream(t *testing.T) {
+	results := []Result{{Command: "check", ReturnCode: 1, Stdout: strings.Repeat("\x00", promptStreamLimit+2048)}}
+	got := FormatForPrompt(results, true)
+	if strings.ContainsRune(got, 0) {
+		t.Fatal("NUL not replaced")
+	}
+	const header = "- `check` -> returncode: 1\n  stdout:\n"
+	body, ok := strings.CutPrefix(got, header)
+	if !ok {
+		t.Fatalf("missing header: %q", got)
+	}
+	// truncateHeadTail counts its notice within the limit; the formatter adds a final newline.
+	body = strings.TrimSuffix(body, "\n")
+	if len(body) > promptStreamLimit {
+		t.Fatalf("stream is %d bytes, limit %d", len(body), promptStreamLimit)
+	}
+}
+
 func TestTruncateHeadTailDigitBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

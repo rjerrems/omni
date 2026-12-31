@@ -174,6 +174,9 @@ func runRunsTag(ctx context.Context, args []string, stdout, stderr io.Writer, js
 		if rec.WorkflowID == "" {
 			return emitError(ctx, stdout, stderr, jsonOutput, 1, errors.New("saved run has no workflow_id"))
 		}
+		if !workflowIDPattern.MatchString(rec.WorkflowID) {
+			return emitError(ctx, stdout, stderr, jsonOutput, 1, errors.New("saved run has invalid workflow_id"))
+		}
 		result.RunID, result.WorkflowID = rec.RunID, rec.WorkflowID
 	}
 	if err := ctx.Err(); err != nil {

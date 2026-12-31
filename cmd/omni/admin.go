@@ -201,6 +201,16 @@ func probeProviderCLIs(ctx context.Context, cfg provider.ModelConfig) map[string
 			}
 			continue
 		}
+		// Names come from models.json; only built-in CLIs are safe to execute.
+		switch prov {
+		case "claude", "codex", "agy":
+		default:
+			results[i] = CLIStatus{
+				Available: false,
+				Hint:      fmt.Sprintf("unknown provider CLI %q", prov),
+			}
+			continue
+		}
 		resolved, err := exec.LookPath(prov)
 		if err != nil {
 			results[i] = CLIStatus{
@@ -238,7 +248,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fs.StringVar(&experimentsFile, "experiments-file", "", "override experiments configuration path")
 	fs.BoolVar(&jsonOutput, "json", jsonOutput, "emit JSON errors (status output is always JSON)")
 	showHelp := func() error {
-		_, writeErr := fmt.Fprintln(stdout, "Usage: omni status [--quota-file PATH] [--models-file PATH] [--experiments-file PATH] [--json]")
+		_, writeErr := fmt.Fprintln(stdout, "Usage: omni status [--quota-file PATH] [--models-file PATH] [--experiments-file PATH] [--json]\n\nOnly built-in provider CLIs (claude, codex, agy) are probed; unknown active names are reported as unavailable.")
 		return writeErr
 	}
 	fs.Usage = func() {}

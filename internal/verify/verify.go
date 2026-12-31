@@ -97,7 +97,7 @@ func FormatForPrompt(results []Result, includeFailureOutput bool) string {
 // FormatForCritic includes short tails from passing commands as-is (so they may
 // contain volatile content such as test durations) and bounded head-and-tail
 // diagnostics from failing commands. For truncated passing streams, the omitted
-// byte count is measured after invalid UTF-8 replacement.
+// byte count is measured after invalid UTF-8 and NUL replacement.
 func FormatForCritic(results []Result) string {
 	return formatResults(results, true, true)
 }
@@ -116,14 +116,15 @@ func formatResults(results []Result, includePassingOutput, includeFailureOutput 
 			}
 			fmt.Fprintf(&b, "  %s:\n", stream.name)
 			if passing {
-				output := strings.ToValidUTF8(stream.output, "\ufffd")
+				output := strings.ReplaceAll(strings.ToValidUTF8(stream.output, "\ufffd"), "\x00", "\ufffd")
 				tail := trimTailString(output, passingTailStreamLimit)
 				if omitted := len(output) - len(tail); omitted > 0 {
 					fmt.Fprintf(&b, "...[truncated %d bytes]...\n", omitted)
 				}
 				b.WriteString(tail)
 			} else {
-				b.WriteString(truncateHeadTail(stream.output, promptStreamLimit))
+				// NUL cannot appear in a CLI argument (EINVAL).
+				b.WriteString(truncateHeadTail(strings.ReplaceAll(stream.output, "\x00", "�"), promptStreamLimit))
 			}
 			if !strings.HasSuffix(stream.output, "\n") {
 				b.WriteByte('\n')
