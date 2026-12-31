@@ -1276,6 +1276,8 @@ func AutomaticCriticEffort(tier, rawModel, canonicalModel string) string {
 	}
 	cm := strings.ToLower(strings.TrimSpace(canonicalModel))
 	switch {
+	case strings.HasSuffix(cm, "-low"):
+		return "low"
 	case strings.HasSuffix(cm, "-medium"):
 		return "medium"
 	case strings.HasSuffix(cm, "-high"):
@@ -1283,14 +1285,13 @@ func AutomaticCriticEffort(tier, rawModel, canonicalModel string) string {
 	case strings.HasSuffix(cm, "-xhigh"):
 		return "xhigh"
 	case strings.Contains(cm, "opus") || strings.Contains(cm, "astra") || strings.Contains(cm, "carbon") || strings.Contains(cm, "neon"):
-		if strings.HasSuffix(cm, "-low") {
-			return "low"
-		}
 		return "high"
 	case rm == "" && strings.EqualFold(strings.TrimSpace(tier), "deep"):
 		return "high"
-	default:
+	case strings.EqualFold(strings.TrimSpace(tier), "fast"):
 		return "low"
+	default:
+		return "medium"
 	}
 }
 

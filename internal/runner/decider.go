@@ -291,6 +291,8 @@ func encodeDecisionEvidence(evidence []decisionEvidence) (string, error) {
 const (
 	decisionObjectiveLimit = 8 << 10
 	decisionDiffLimit      = 24 << 10
+
+	decisionAssessDiffLimit = 96 << 10
 )
 
 func evaluateVertexDecision(ctx context.Context, client DecisionEvaluator, req decision2.Request, event *telemetry.DecisionEvaluatedPayload) (decision2.Response, error) {
@@ -390,16 +392,21 @@ func decisionProviderFailure(result provider.Result) string {
 	return "error"
 }
 
-func (r *Runner) vertexAnswers(ctx context.Context, cfg *provider.ModelConfig, req Request, out *Response, event *telemetry.DecisionEvaluatedPayload, questions map[string]decision2.Question, evidence ...decisionEvidence) map[string]decision2.Answer {
-	if ctx.Err() != nil || (req.MaxTokens > 0 && out.TokensUsed >= req.MaxTokens) ||
-		len(questions) == 0 || len(questions) > decision2.MaxQuestions || cfg.IsDisabled("vertex") ||
+// vertexDecisionEligible reports whether a Vertex decision may be attempted.
+func (r *Runner) vertexDecisionEligible(ctx context.Context, cfg *provider.ModelConfig, req Request, out *Response) bool {
+	if ctx.Err() != nil || (req.MaxTokens > 0 && out.TokensUsed >= req.MaxTokens) || cfg.IsDisabled("vertex") ||
 		slices.ContainsFunc(req.Exclude, func(p string) bool { return strings.EqualFold(strings.TrimSpace(p), "vertex") }) {
+		return false
+	}
+	options, _ := decisionModel(cfg.DecisionModel)
+	return options != nil && slices.Contains(options.Providers, "vertex")
+}
+
+func (r *Runner) vertexAnswers(ctx context.Context, cfg *provider.ModelConfig, req Request, out *Response, event *telemetry.DecisionEvaluatedPayload, questions map[string]decision2.Question, evidence ...decisionEvidence) map[string]decision2.Answer {
+	if len(questions) == 0 || len(questions) > decision2.MaxQuestions || !r.vertexDecisionEligible(ctx, cfg, req, out) {
 		return nil
 	}
 	options, _ := decisionModel(cfg.DecisionModel)
-	if options == nil || !slices.Contains(options.Providers, "vertex") {
-		return nil
-	}
 	timeout := 3 * time.Second
 	if options.TimeoutSeconds > 0 {
 		timeout = time.Duration(min(int64(options.TimeoutSeconds), math.MaxInt64/int64(time.Second))) * time.Second
@@ -461,12 +468,21 @@ func taskObjective(req Request) string {
 	return req.Prompt
 }
 
+func complexityRank(c string) int {
+	switch c {
+	case "simple":
+		return 1
+	case "medium":
+		return 2
+	case "complex":
+		return 3
+	default:
+		return 0
+	}
+}
+
 func (r *Runner) classifySemantic(ctx context.Context, cfg *provider.ModelConfig, req Request, baseTask router.Task, out *Response) router.Task {
 	questions := map[string]decision2.Question{
-		"kind": decision2.ChoiceQuestion("Classify the user's primary objective.", map[string]string{
-			"general": "General assistance", "coding": "Write, change or review code",
-			"research": "Investigate facts or sources", "reasoning": "Analyze, design or prove",
-		}),
 		"complexity": decision2.ChoiceQuestion("Estimate the complexity of the objective.", map[string]string{
 			"simple": "Routine or narrowly scoped", "medium": "Several steps with limited uncertainty", "complex": "Many interacting constraints or substantial uncertainty",
 		}),
@@ -474,7 +490,14 @@ func (r *Runner) classifySemantic(ctx context.Context, cfg *provider.ModelConfig
 			"low": "Low-impact and easily reversible", "medium": "Meaningful but localized impact",
 			"high": "Changes to auth or security, concurrency or locks, persistence or migrations, public contracts or rollback guarantees",
 		}),
-		"needs_live_web": decision2.NoulQuestion("Does the objective require up-to-date information from the live web?", "", ""),
+	}
+	// refine and review keep the deterministic Kind so provider routing never flips silently.
+	classifyKind := req.Subcommand != "refine" && req.Subcommand != "review"
+	if classifyKind {
+		questions["kind"] = decision2.ChoiceQuestion("Classify the user's primary objective.", map[string]string{
+			"general": "General assistance", "coding": "Write, change or review code",
+			"research": "Investigate facts or sources", "reasoning": "Analyze, design or prove",
+		})
 	}
 	event := telemetry.DecisionEvaluatedPayload{Hook: "classify_semantic"}
 	defer func() { r.emitDecisionEvaluated(req, event) }()
@@ -483,7 +506,7 @@ func (r *Runner) classifySemantic(ctx context.Context, cfg *provider.ModelConfig
 		return baseTask
 	}
 	dual := req.Subcommand == "dual" || baseTask.Archetype == "C"
-	if a := answers["kind"]; a.Confidence >= 0.70 {
+	if a := answers["kind"]; classifyKind && a.Confidence >= 0.70 {
 		baseTask.Kind, baseTask.Archetype = a.Choice, "A"
 		if a.Choice == "coding" {
 			baseTask.Archetype = "B"
@@ -492,111 +515,69 @@ func (r *Runner) classifySemantic(ctx context.Context, cfg *provider.ModelConfig
 	if dual {
 		baseTask.Archetype = "C"
 	}
-	if a := answers["complexity"]; a.Confidence >= 0.70 {
+	prevComplexity := baseTask.Complexity
+	if a := answers["complexity"]; a.Confidence >= 0.70 &&
+		(baseTask.Complexity == "" || complexityRank(a.Choice) > complexityRank(baseTask.Complexity)) {
 		baseTask.Complexity = a.Choice
 	}
-	if a := answers["risk_tier"]; (a.Choice != "high" && a.Confidence >= 0.70) || a.Confidence >= 0.85 {
+	if a := answers["risk_tier"]; (a.Choice != "high" && a.Confidence >= 0.70) || a.Confidence >= 0.75 {
 		if a.Choice == "high" && baseTask.RiskTier != "high" {
 			event.Action = "risk_high"
 		}
 		baseTask.RiskTier = a.Choice
 	}
-	if a := answers["needs_live_web"]; a.Confidence >= 0.70 {
-		baseTask.NeedsLiveWeb = a.Noul > 0.5
+	if event.Action == "" && prevComplexity != "" && complexityRank(baseTask.Complexity) > complexityRank(prevComplexity) {
+		event.Action = "complexity_upgraded"
 	}
 	return baseTask
 }
 
-func (r *Runner) calibrateFindings(ctx context.Context, cfg *provider.ModelConfig, req Request, out *Response, diff, minimum string, findings []Finding, round int, roundEvidence ...decisionEvidence) []Finding {
+// assessDiff asks post-diff questions about the change. Risk signals may
+// escalate the critic tier; focus signals are advisory only. It fails open.
+func (r *Runner) assessDiff(ctx context.Context, cfg *provider.ModelConfig, req Request, out *Response, diff string) (riskSignals []string, focusSignals []string) {
 	if strings.TrimSpace(diff) == "" {
-		return findings
+		return nil, nil
 	}
-	severities := map[string]string{
-		"critical": "Catastrophic impact", "high": "Serious concrete regression", "medium": "Concrete defect on realistic inputs",
-		"low": "Minor issue", "nit": "Style or polish", "false_positive": "Unsupported or outside the builder's control",
+	risk := map[string]string{
+		"auth_or_security":        "Does the diff change authentication, authorization, credentials, cryptography, or security/trust boundaries?",
+		"concurrency_or_locking":  "Does the diff change concurrency, goroutines, channels, locks, races, or shared mutable state?",
+		"persistence_or_rollback": "Does the diff change persistence, storage formats, database queries, migrations, transactions, or rollback/snapshot logic?",
+		"error_recovery_or_leaks": "Does the diff change retry/timeout/cancellation handling, error recovery, subprocess cleanup, or resource lifecycles?",
 	}
-	questions := make(map[string]decision2.Question)
-	var indices []int
-	for i, f := range findings {
-		if severityRank[f.Severity] < severityRank[minimum] || f.Severity == "nit" {
-			continue
-		}
-		indices = append(indices, i)
-		label := fmt.Sprintf("findings[%d]", len(indices)-1)
-		questions[fmt.Sprintf("sev_%d", i)] = decision2.ChoiceQuestion("Independently grade "+label+" by impact. Preserve the reported severity if evidence is incomplete.", severities)
-		questions[fmt.Sprintf("grounded_%d", i)] = decision2.NoulQuestion("Is "+label+" a concrete defect grounded in the diff, excluding speculative cases and caller-owned verify coverage?", "Concrete defect or evidence is incomplete", "Evidence shows the claim is unsupported or outside the builder's control")
-		if round > 0 {
-			questions[fmt.Sprintf("scope_creep_%d", i)] = decision2.NoulQuestion("Does "+label+" introduce a new non-critical nit on code untouched in round_diff and unrelated to prior_findings?", "New and outside this round's scope", "In scope, previously reported, serious, or evidence is incomplete")
-		}
-		if len(questions) > decision2.MaxQuestions {
-			return findings
+	focus := map[string]string{
+		"public_contracts":  "Does the diff change public APIs, CLI flags, exit codes, JSON schemas, or wire/config contracts?",
+		"weakened_tests":    "Were existing test assertions weakened, skipped, or deleted to make verification pass?",
+		"untested_branches": "Does the diff add or change significant conditional/error behavior that appears to lack corresponding test coverage?",
+	}
+	questions := make(map[string]decision2.Question, len(risk)+len(focus))
+	for _, group := range []map[string]string{risk, focus} {
+		for key, instruction := range group {
+			questions[key] = decision2.NoulQuestion(instruction, "", "")
 		}
 	}
-	if len(indices) == 0 {
-		return findings
-	}
-	selected := make([]Finding, 0, len(indices))
-	for _, i := range indices {
-		selected = append(selected, findings[i])
-	}
-	evidence := []decisionEvidence{
-		{"objective", truncateUTF8Bytes(taskObjective(req), decisionObjectiveLimit)},
-		{"diff", truncateUTF8Bytes(diff, decisionDiffLimit)}, {"findings", selected},
-	}
-	event := telemetry.DecisionEvaluatedPayload{Hook: "calibrate_findings"}
-	defer func() { r.emitDecisionEvaluated(req, event) }()
-	answers := r.vertexAnswers(ctx, cfg, req, out, &event, questions, append(evidence, roundEvidence...)...)
-	if answers == nil {
-		return findings
-	}
-	calibrated := slices.Clone(findings)
-	for _, i := range indices {
-		sev := answers[fmt.Sprintf("sev_%d", i)]
-		grounded := answers[fmt.Sprintf("grounded_%d", i)].Noul
-		scope := answers[fmt.Sprintf("scope_creep_%d", i)].Noul
-		f := &calibrated[i]
-		unsupported := grounded < 0.25 && sev.Confidence >= 0.80 && (sev.Choice == "nit" || sev.Choice == "false_positive")
-		mediumScopeCreep := f.Severity == "medium" && sev.Choice != "critical" && sev.Choice != "high"
-		highScopeCreep := f.Severity == "high" && sev.Confidence >= 0.80 &&
-			(sev.Choice == "low" || sev.Choice == "nit" || sev.Choice == "false_positive")
-		scopeCreep := round > 0 && scope >= 0.85 && (mediumScopeCreep || highScopeCreep)
-		if f.Severity != "nit" && (unsupported || scopeCreep) {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("finding calibration demoted %q (%q) from %s to nit", singleLineWarning(f.ID), singleLineWarning(f.Title), f.Severity))
-			f.Severity = "nit"
-			event.Action = "demoted"
-			event.Count++
-		}
-	}
-	return calibrated
-}
-
-func (r *Runner) checkDiffPolicy(ctx context.Context, cfg *provider.ModelConfig, req Request, out *Response, diff string) []string {
-	if strings.TrimSpace(diff) == "" {
-		return nil
-	}
-	questions := map[string]decision2.Question{
-		"weakened_tests":                decision2.NoulQuestion("Were existing test assertions weakened, skipped or deleted to make verification pass?", "", ""),
-		"unrelated_refactor":            decision2.NoulQuestion("Does the diff include substantial refactoring outside the objective?", "", ""),
-		"secret_or_security_regression": decision2.NoulQuestion("Does the diff introduce hardcoded credentials, client secrets, or insecure database or auth rules? Do not reproduce any secrets.", "", ""),
-	}
-	event := telemetry.DecisionEvaluatedPayload{Hook: "check_diff_policy"}
+	event := telemetry.DecisionEvaluatedPayload{Hook: "assess_diff"}
 	defer func() { r.emitDecisionEvaluated(req, event) }()
 	answers := r.vertexAnswers(ctx, cfg, req, out, &event, questions,
 		decisionEvidence{"objective", truncateUTF8Bytes(taskObjective(req), decisionObjectiveLimit)},
-		decisionEvidence{"diff", truncateUTF8Bytes(diff, decisionDiffLimit)})
-	var signals []string
+		decisionEvidence{"diff", truncateUTF8Bytes(diff, decisionAssessDiffLimit)})
 	for _, key := range slices.Sorted(maps.Keys(questions)) {
-		if answers[key].Noul >= 0.85 {
-			signals = append(signals, key)
+		if answers[key].Noul < 0.80 {
+			continue
+		}
+		if _, ok := risk[key]; ok {
+			riskSignals = append(riskSignals, key)
+		} else {
+			focusSignals = append(focusSignals, key)
 		}
 	}
-	if slices.Contains(signals, "secret_or_security_regression") {
-		out.Warnings = append(out.Warnings, "semantic diff policy guard flagged a possible secret or security regression for critic inspection")
+	switch {
+	case len(riskSignals) > 0:
+		event.Action = "risk_flagged"
+	case len(focusSignals) > 0:
+		event.Action = "focus_flagged"
 	}
-	if len(signals) > 0 {
-		event.Action, event.Count = "policy_flagged", len(signals)
-	}
-	return signals
+	event.Count = len(riskSignals) + len(focusSignals)
+	return riskSignals, focusSignals
 }
 
 func addDecisionCost(out *Response, cost float64) {

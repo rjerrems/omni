@@ -90,7 +90,7 @@ func (s *refinement) validateAndNormalize(ctx context.Context) (Request, bool) {
 		req.classifiedTask = &task
 	}
 	if (ct == "" || ct == "auto") && s.req.CriticModel == "" && task.RiskTier == "high" && task.Complexity != "simple" {
-		s.criticTier = "deep"
+		s.criticTier, s.autoDeepCritic = "deep", true
 	}
 	bt := strings.ToLower(strings.TrimSpace(req.Tier))
 	if bt == "" || bt == "auto" {
@@ -206,6 +206,26 @@ func (s *refinement) reserveCriticAndPreflight(ctx context.Context, req Request)
 		if s.runner.Providers[s.criticFamily] == nil {
 			s.fail(ctx, ExitNoOrthogonalProvider, "", fmt.Errorf("critic provider %s is unavailable", s.criticFamily))
 			return "", false
+		}
+	}
+	// As in the reservation below, a pinned or no-fallback builder cannot give up
+	// its family to a sole critic.
+	pinnedFamily := ""
+	if req.NoFallback || s.rawModel != "" {
+		pinnedFamily = builderFamily
+	}
+	if s.autoDeepCritic && s.criticTier == "deep" && !s.criticPairable(ctx, req, route, builderFamily != "", pinnedFamily) {
+		// Downgrade to keep a requested builder. If balanced cannot keep it
+		// either, deep may use the builder fallback that preflight permits.
+		s.criticTier = "balanced"
+		if builderFamily != "" && !req.NoFallback && !s.criticPairable(ctx, req, route, true, pinnedFamily) {
+			s.criticTier = "deep"
+			if !s.criticPairable(ctx, req, route, false, pinnedFamily) {
+				s.criticTier = "balanced"
+			}
+		}
+		if s.criticTier == "balanced" {
+			s.out.Warnings = append(s.out.Warnings, "classify_semantic skipped deep critic escalation: deep critic unavailable")
 		}
 	}
 	available := make(map[string]bool)
@@ -330,6 +350,41 @@ func (s *refinement) reserveCriticAndPreflight(ctx context.Context, req Request)
 		return "", false
 	}
 	return reservedCritic, true
+}
+
+// criticPairable reports whether a critic at the current tier, orthogonal to a
+// builder, is routable. With keepBuilder, only the first available builder
+// candidate counts. A sole critic family must not be pinnedFamily.
+func (s *refinement) criticPairable(ctx context.Context, req Request, builders Route, keepBuilder bool, pinnedFamily string) bool {
+	probe := s.prepareCriticRequest(req, "", "", "", false)
+	probe.routePurpose = "preflight"
+	critics, err := s.runner.Route(ctx, probe)
+	if err != nil {
+		return false
+	}
+	families := make(map[string]bool)
+	for _, c := range critics.Candidates {
+		if s.runner.Providers[c.Provider] != nil {
+			families[c.Provider] = true
+		}
+	}
+	if len(families) == 1 && families[pinnedFamily] {
+		return false
+	}
+	for _, b := range builders.Candidates {
+		if s.runner.Providers[b.Provider] == nil {
+			continue
+		}
+		for family := range families {
+			if family != b.Provider {
+				return true
+			}
+		}
+		if keepBuilder {
+			break
+		}
+	}
+	return false
 }
 
 func (s *refinement) initWorkspaceAndPrompt(ctx context.Context) bool {

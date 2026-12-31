@@ -150,7 +150,11 @@ func TestPrepareRefineExperimentEligibility(t *testing.T) {
 				}
 				return
 			}
-			if !s.expEnrolled || req.Arm == "" || req.selectionProbability != 0.5 || req.taskKeyFP == "" || req.configHash == "" || req.experimentVersion != 1 {
+			wantVersion := 1
+			if tc.req.ExperimentID == ExperimentCriticEffortAB {
+				wantVersion = 2
+			}
+			if !s.expEnrolled || req.Arm == "" || req.selectionProbability != 0.5 || req.taskKeyFP == "" || req.configHash == "" || req.experimentVersion != wantVersion {
 				t.Errorf("enrollment metadata incomplete: %+v", req)
 			}
 			if s.req.Request.Arm != req.Arm {
@@ -190,6 +194,46 @@ func TestPrepareRefineExperimentEligibility(t *testing.T) {
 		prepareRefineExperiment(context.Background(), &s, &flagged)
 		if flagged.ineligibleReason != "" || !s.expEnrolled {
 			t.Fatalf("flag-sourced nested request should enroll: %+v", flagged)
+		}
+	})
+
+	t.Run("stale active version skips enrollment without writing v1 ledger", func(t *testing.T) {
+		store := &experiment.Store{Dir: t.TempDir()}
+		r := full()
+		r.ExperimentStore = store
+		s := refinement{runner: r, criticTier: "balanced"}
+		req := Request{
+			Dir:    dir,
+			Prompt: "implement feature in package",
+			Tier:   "balanced",
+			ActiveExperiment: &experiment.ActiveExperiment{
+				ID:          ExperimentCriticEffortAB,
+				Version:     1,
+				Subcommands: []string{"refine"},
+			},
+		}
+		s.req.Request = req
+		prepareRefineExperiment(context.Background(), &s, &req)
+		if s.expEnrolled || req.ExperimentID != "" || req.Arm != "" || s.req.Request.ExperimentID != "" || s.req.Request.Arm != "" {
+			t.Fatalf("stale v1 active config must not enroll: enrolled=%v req=%+v", s.expEnrolled, req)
+		}
+		warnings := strings.Join(s.out.Warnings, "\n")
+		if !strings.Contains(warnings, "v1") || !strings.Contains(warnings, "v2") || !strings.Contains(warnings, "restart") {
+			t.Fatalf("expected restart warning mentioning v1/v2, got %v", s.out.Warnings)
+		}
+		recs, err := store.ReadOutcomes(ExperimentCriticEffortAB, 1)
+		if err != nil {
+			t.Fatalf("ReadOutcomes v1: %v", err)
+		}
+		if len(recs) != 0 {
+			t.Fatalf("expected no v1 outcomes appended, got %+v", recs)
+		}
+		st, err := store.ReadState(ExperimentCriticEffortAB, 1)
+		if err != nil {
+			t.Fatalf("ReadState v1: %v", err)
+		}
+		if len(st.EnrolledByArm) != 0 || len(st.IneligibleByReason) != 0 {
+			t.Fatalf("expected untouched v1 state, got %+v", st)
 		}
 	})
 }
@@ -245,59 +289,62 @@ func TestRefineBuilderEffortAB(t *testing.T) {
 
 func TestRefineCriticEffortAB(t *testing.T) {
 	isolateWorkflowEnv(t)
-	for _, tc := range []struct{ arm, effort string }{{"critic_effort:auto", ""}, {"critic_effort:medium", "medium"}} {
+	seenEfforts := map[string]string{}
+	for _, tc := range []struct{ arm, effort string }{{"critic_effort:medium", "medium"}, {"critic_effort:high", "high"}} {
 		t.Run(tc.arm, func(t *testing.T) {
 			dir := workflowRepo(t)
 			prompt := promptForArm(t, dir, ExperimentCriticEffortAB, "implement feature in package", tc.arm)
 			telPath := filepath.Join(t.TempDir(), "telemetry.jsonl")
-			// run executes Refine in a fresh repo and returns the critic efforts seen.
-			run := func(d, expID, tel string) []string {
-				var efforts []string
-				agy := executorFunc(func(_ context.Context, req provider.Request) provider.Result {
-					if req.Schema != nil {
-						return provider.Result{Response: approval}
-					}
-					_ = os.WriteFile(filepath.Join(d, "main.go"), []byte("built"), 0644)
-					return provider.Result{Response: "ok"}
-				})
-				codex := executorFunc(func(_ context.Context, req provider.Request) provider.Result {
-					if req.Schema != nil {
-						efforts = append(efforts, req.Effort)
-						return provider.Result{Response: approval}
-					}
-					return provider.Result{Response: "ok"}
-				})
-				r := &Runner{
-					Telemetry: &telemetry.Emitter{Path: tel},
-					Providers: map[string]Executor{"agy": agy, "codex": codex},
+			var criticEfforts []string
+			agy := executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+				if req.Schema != nil {
+					return provider.Result{Response: approval}
 				}
-				got := (r).Refine(context.Background(), RefineRequest{
-					Request: Request{Prompt: prompt, Dir: d, ExperimentID: expID},
-					Verify:  []string{"true"},
-				})
-				if !got.OK {
-					t.Fatalf("Refine failed: %+v", got)
+				_ = os.WriteFile(filepath.Join(dir, "main.go"), []byte("built"), 0644)
+				return provider.Result{Response: "ok"}
+			})
+			codex := executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+				if req.Schema != nil {
+					criticEfforts = append(criticEfforts, req.Effort)
+					return provider.Result{Response: approval}
 				}
-				return efforts
+				return provider.Result{Response: "ok"}
+			})
+			store := &experiment.Store{Dir: t.TempDir()}
+			r := &Runner{
+				Telemetry:       &telemetry.Emitter{Path: telPath},
+				ExperimentStore: store,
+				Providers:       map[string]Executor{"agy": agy, "codex": codex},
 			}
-			criticEfforts := run(dir, ExperimentCriticEffortAB, telPath)
+			got := r.Refine(context.Background(), RefineRequest{
+				Request: Request{Prompt: prompt, Dir: dir, ExperimentID: ExperimentCriticEffortAB},
+				Verify:  []string{"true"},
+			})
+			if !got.OK {
+				t.Fatalf("Refine failed: %+v", got)
+			}
 			if len(criticEfforts) == 0 {
 				t.Fatalf("expected at least one critic invocation")
 			}
-			if tc.effort == "medium" && criticEfforts[0] != "medium" {
-				t.Errorf("critic efforts = %v, want first medium", criticEfforts)
+			if criticEfforts[0] != tc.effort {
+				t.Errorf("critic efforts = %v, want first %q", criticEfforts, tc.effort)
 			}
-			if tc.effort == "" {
-				baseline := run(workflowRepo(t), "", filepath.Join(t.TempDir(), "baseline.jsonl"))
-				if len(baseline) == 0 || criticEfforts[0] != baseline[0] {
-					t.Errorf("auto arm critic effort = %v, want baseline %v", criticEfforts, baseline)
-				}
-			}
+			seenEfforts[tc.arm] = criticEfforts[0]
 			started := startedEnvelope(t, telPath)
-			if started.ExperimentID != ExperimentCriticEffortAB || started.Arm != tc.arm || started.SelectionProbability != 0.5 {
+			if started.ExperimentID != ExperimentCriticEffortAB || started.Arm != tc.arm || started.SelectionProbability != 0.5 || started.ExperimentVersion != 2 {
 				t.Errorf("workflow_started = %+v", started)
 			}
+			recs, err := store.ReadOutcomes(ExperimentCriticEffortAB, 2)
+			if err != nil || len(recs) != 1 {
+				t.Fatalf("ReadOutcomes v2 = %d, err %v; want 1", len(recs), err)
+			}
+			if recs[0].Arm != tc.arm || !recs[0].TreatmentDelivered || recs[0].DeviationReason != "" {
+				t.Errorf("outcome = %+v; want delivered %s", recs[0], tc.arm)
+			}
 		})
+	}
+	if seenEfforts["critic_effort:medium"] == seenEfforts["critic_effort:high"] {
+		t.Errorf("expected distinct effective critic efforts, got %v", seenEfforts)
 	}
 }
 
@@ -536,5 +583,38 @@ func TestRecordRefineExperimentOutcomeAggregateOnlyUsageIncomplete(t *testing.T)
 	}
 	if recs[0].EstimatedCostComplete {
 		t.Errorf("EstimatedCostComplete = true for aggregate-only usage; record %+v", recs[0])
+	}
+}
+
+func TestRecordRefineExperimentOutcomeCriticEffortDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		arm           string
+		initialEffort string
+		wantDelivered bool
+		wantDeviation string
+	}{
+		{name: "medium delivered", arm: "critic_effort:medium", initialEffort: "medium", wantDelivered: true},
+		{name: "medium mismatch", arm: "critic_effort:medium", initialEffort: "high", wantDelivered: false, wantDeviation: "critic_effort_mismatch"},
+		{name: "high delivered", arm: "critic_effort:high", initialEffort: "high", wantDelivered: true},
+		{name: "high mismatch", arm: "critic_effort:high", initialEffort: "medium", wantDelivered: false, wantDeviation: "critic_effort_mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &experiment.Store{Dir: t.TempDir()}
+			s := &refinement{runner: &Runner{ExperimentStore: store}}
+			s.expEnrolled = true
+			s.expActive = experiment.ActiveExperiment{ID: ExperimentCriticEffortAB, Version: 2}
+			s.expAssignedArm = tc.arm
+			s.expInitialCriticEffort = tc.initialEffort
+			s.out.OK = true
+			recordRefineExperimentOutcome(context.Background(), s, 10)
+			recs, err := store.ReadOutcomes(ExperimentCriticEffortAB, 2)
+			if err != nil || len(recs) != 1 {
+				t.Fatalf("ReadOutcomes v2 = %d, err %v; want 1", len(recs), err)
+			}
+			if recs[0].TreatmentDelivered != tc.wantDelivered || recs[0].DeviationReason != tc.wantDeviation {
+				t.Errorf("delivered=%v deviation=%q, want %v %q", recs[0].TreatmentDelivered, recs[0].DeviationReason, tc.wantDelivered, tc.wantDeviation)
+			}
+		})
 	}
 }

@@ -280,9 +280,6 @@ func (r *Runner) Review(ctx context.Context, review ReviewRequest) (out ReviewRe
 			r.emitReviewObserved(req, "merged", nil, aggregateVerdict(out.Reports), out.Findings, false)
 		}
 	}
-	deciderReq := req
-	deciderReq.Exclude = review.Exclude
-	out.Findings = r.calibrateFindings(ctx, cfg, deciderReq, &out.Response, diff, minimum, out.Findings, 0)
 	if req.MaxTokens > 0 && out.TokensUsed > req.MaxTokens {
 		out.OK, out.ReturnCode, out.StopReason, out.Error = false, int(ExitMaxRounds), StopReasonMaxTokens, "token budget exceeded"
 		return out

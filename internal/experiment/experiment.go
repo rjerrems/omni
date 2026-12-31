@@ -51,8 +51,8 @@ var registry = map[string]Spec{
 		Arms: []string{"builder_effort:low", "builder_effort:medium"}, Description: "builder reasoning effort low vs medium"},
 	IDPairRoutingAB: {ID: IDPairRoutingAB, Version: 1, Subcommands: []string{"refine"},
 		Arms: []string{"pair:default", "pair:codex_builder"}, Description: "default pair vs codex builder"},
-	IDCriticEffortAB: {ID: IDCriticEffortAB, Version: 1, Subcommands: []string{"refine"},
-		Arms: []string{"critic_effort:auto", "critic_effort:medium"}, Description: "critic effort auto vs medium"},
+	IDCriticEffortAB: {ID: IDCriticEffortAB, Version: 2, Subcommands: []string{"refine"},
+		Arms: []string{"critic_effort:medium", "critic_effort:high"}, Description: "critic effort medium vs high"},
 }
 
 // Lookup returns a copy of the spec registered under id.

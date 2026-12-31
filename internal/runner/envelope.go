@@ -74,10 +74,13 @@ type Request struct {
 	reserveProvider func(string) bool
 	// rejectDegraded fails over when an attempt changes nothing and returns an
 	// empty or canned-greeting response, as synthesis and builder runs must not.
-	rejectDegraded             bool
-	rawModel                   *string
-	autoBuilderEffort          bool
-	autoCriticEffort           bool
+	rejectDegraded    bool
+	rawModel          *string
+	autoBuilderEffort bool
+	autoCriticEffort  bool
+	// effortTier is the requested critic tier for automatic effort; it survives
+	// a model pin, which clears Tier for routing.
+	effortTier                 string
 	explicitEffort             bool
 	normalizedEffort           bool
 	ignoreAdapterCooldown      bool

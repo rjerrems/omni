@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -481,7 +482,7 @@ func (r *Runner) execute(ctx context.Context, req Request, route Route, start ti
 			if req.rawModel != nil {
 				raw = *req.rawModel
 			}
-			attemptReq.Effort = provider.AutomaticCriticEffort(req.Tier, raw, candidate.Model)
+			attemptReq.Effort = provider.AutomaticCriticEffort(cmp.Or(req.effortTier, req.Tier), raw, candidate.Model)
 			attemptReq.explicitEffort = true
 			response.Effort = attemptReq.Effort
 		} else if !req.explicitEffort {

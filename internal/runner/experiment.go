@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 const (
 	// ExperimentBuilderEffortAB toggles round-0 builder effort between low and medium.
 	ExperimentBuilderEffortAB = experiment.IDBuilderEffortAB
-	// ExperimentCriticEffortAB toggles critic effort between auto and medium.
+	// ExperimentCriticEffortAB toggles critic effort between medium and high.
 	ExperimentCriticEffortAB = experiment.IDCriticEffortAB
 	// ExperimentPairRoutingAB toggles between default routing and codex builder pairing.
 	ExperimentPairRoutingAB = experiment.IDPairRoutingAB
@@ -64,6 +65,15 @@ func prepareRefineExperiment(ctx context.Context, s *refinement, req *Request) {
 	}
 	spec, ok := experiment.Lookup(active.ID)
 	if !ok {
+		return
+	}
+	if active.Version != spec.Version {
+		req.ExperimentID, req.Arm = "", ""
+		s.req.Request.ExperimentID, s.req.Request.Arm = "", ""
+		s.out.Warnings = append(s.out.Warnings, fmt.Sprintf(
+			"experiment %s active version v%d does not match registered v%d; skipping enrollment (stop and restart trial)",
+			active.ID, active.Version, spec.Version,
+		))
 		return
 	}
 	s.disableRouterExplore = true
@@ -197,10 +207,10 @@ func prepareRefineExperiment(ctx context.Context, s *refinement, req *Request) {
 		s.experimentBuilderEffort = "low"
 	case "builder_effort:medium":
 		s.experimentBuilderEffort = "medium"
-	case "critic_effort:auto":
-		s.experimentCriticEffort = ""
 	case "critic_effort:medium":
 		s.experimentCriticEffort = "medium"
+	case "critic_effort:high":
+		s.experimentCriticEffort = "high"
 	case "pair:codex_builder":
 		s.experimentPairMode = "codex_builder"
 		req.Provider = "codex"
@@ -239,7 +249,8 @@ func recordRefineExperimentOutcome(ctx context.Context, s *refinement, durationM
 			delivered, deviation = false, "builder_effort_mismatch"
 		}
 	case experiment.IDCriticEffortAB:
-		if s.expAssignedArm == "critic_effort:medium" && s.expInitialCriticEffort != "medium" {
+		want := strings.TrimPrefix(s.expAssignedArm, "critic_effort:")
+		if (want == "medium" || want == "high") && s.expInitialCriticEffort != want {
 			delivered, deviation = false, "critic_effort_mismatch"
 		}
 	case experiment.IDPairRoutingAB:
