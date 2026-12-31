@@ -15,7 +15,7 @@ description: >-
 2. Select the workflow and tier using §2.
 3. Execute with `--format report` for detail or `--format summary` for gating. Capture the run ID.
 4. Inspect the result and verify the worktree and checks for the task. Recover from non-zero exits using §4.
-5. Report the `Run ID` for human blind outcome tagging, or tag only when the user requests or confirms the ground-truth outcome (§7).
+5. Report and keep track of the `Run ID`; when the user's reply or a confirmed action reveals the outcome, run `omni runs tag` yourself (§7).
 
 See [recipes-and-verify.md](references/recipes-and-verify.md) for commands, recovery, and Go `--verify` patterns, and [routing-and-failover.md](references/routing-and-failover.md) for provider policy, the optional decider, and experiment reporting.
 
@@ -108,7 +108,19 @@ Copy directly from `--format report` (or `omni runs show <run_id>`), appending `
 omni runs tag <run_id|last|wf-<hex16>> --outcome shipped|reverted|checked_clean|silent_bug|critic_ok|critic_noise
 ```
 
-- `omni runs tag` records **human ground-truth outcomes** (`human_outcome`) for experiment ship/kill decisions over a consistent follow-up window. Agents must **not** self-tag `checked_clean` or `critic_ok` on their own in-session work (no follow-up window, biases rates).
-- Run `omni runs tag` only when the user explicitly requests it or confirms the ground-truth outcome (or records `shipped`/`reverted` on a user-confirmed merge/commit or revert); otherwise, report the `Run ID` (and optionally `omni runs tag <run_id> --outcome ...`) for the human to run blind after their follow-up window.
-- Record clean outcomes as consistently as failures, use the same follow-up window, and never inspect experiment arms before tagging. Tag each independent dimension when known: disposition (`shipped|reverted`), correctness (`checked_clean|silent_bug`), and critic quality (`critic_ok|critic_noise`); the latest tag per dimension wins.
+- `omni runs tag` records **human ground-truth outcomes** (`human_outcome`) for experiment ship/kill decisions. The human supplies the judgment in natural language; you run the command. Keep track of each run's `Run ID`, and do not print `omni runs tag` commands for the user to run unless they explicitly ask for the command.
+- Run it proactively on the relevant explicit run ID(s) as soon as a signal appears:
+
+| Dimension | Tag | User signal or confirmed action |
+|---|---|---|
+| Disposition | `shipped` | User-confirmed commit or merge, or approval to ship. |
+| Disposition | `reverted` | User asks to revert, undo, or discard the change. |
+| Correctness | `checked_clean` | User explicitly confirms it is clean/working after reviewing or testing. |
+| Correctness | `silent_bug` | User reports a bug or regression that slipped through. |
+| Critic quality | `critic_ok` | User confirms critic findings were useful/valid. |
+| Critic quality | `critic_noise` | User calls critic findings false positives, nitpicky, or unhelpful. |
+
+- One reply can imply several tags: "tested it, works great — commit it" means `checked_clean` and `shipped`.
+- **No self-grading:** never tag at the end of a run without a clear user signal or confirmed commit/revert. Your own checks, `--verify`, critic verdicts, and user silence are not signals (in-session self-grading biases rates).
+- Record clean outcomes as consistently as failures, use the same follow-up window, and keep experiment arms hidden (never inspect them) until tagging is complete. The three dimensions are independent; the latest tag per dimension wins.
 - Prefer an explicit run ID when sessions overlap. `last` is accepted and `latest` is rejected. A known `wf-<hex16>` works without a saved run. Tagging requires telemetry enabled and a non-empty `workflow_id`, accepts only the six labels, and leaves saved run files untouched.

@@ -2,7 +2,7 @@
 
 Companion agent skill and plugin for the `omni` CLI (`github.com/rjerrems/omni`).
 
-`omni` is designed to be driven autonomously by a host coding agent rather than typed directly by a human. This plugin/skill and the `omni` CLI are designed to be installed and used together: the CLI provides deterministic execution contracts (routing, cooldown circuit breakers, Git snapshots/rollback, advisory locking, `--verify` loops, and structured envelopes), while `skills/omni/SKILL.md` gives the host agent the operating manual to choose workflows and tiers, fence task scopes, recover from failures, and report `Run ID`s for human blind outcome tagging (running `omni runs tag` only when the user requests or confirms the ground-truth outcome, never self-tagging `checked_clean` or `critic_ok`).
+`omni` is designed to be driven autonomously by a host coding agent rather than typed directly by a human. This plugin/skill and the `omni` CLI are designed to be installed and used together: the CLI provides deterministic execution contracts (routing, cooldown circuit breakers, Git snapshots/rollback, advisory locking, `--verify` loops, and structured envelopes), while `skills/omni/SKILL.md` gives the host agent the operating manual to choose workflows and tiers, fence task scopes, recover from failures, and run `omni runs tag` itself based on your natural-language responses and confirmed actions (never self-grading without a human signal).
 
 Check live flags anytime with `omni <command> --help`.
 

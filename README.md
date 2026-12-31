@@ -19,7 +19,7 @@ A zero-dependency Go CLI and companion agent skill for **Claude**, **OpenAI Code
 >
 > **CLI + Skill are designed to be used together:** Install both the `omni` binary and the companion skill ([`plugins/omni/skills/omni/SKILL.md`](plugins/omni/skills/omni/SKILL.md)).
 > - **The CLI (`omni`)** enforces deterministic execution contracts: cross-family routing, persistent quota/cooldown circuit breakers, non-destructive Git workspace snapshots and rollback, advisory per-repo locking, `--verify` loops, structured envelopes, and local telemetry/outcome tagging.
-> - **The skill (`SKILL.md`)** is the host agent's operating manual: how to select workflows and tiers, fence task scopes, interpret exit codes and worktree state, recover from failures, and report `Run ID`s for human blind outcome tagging (running `omni runs tag` only when the user requests or confirms the ground-truth outcome).
+> - **The skill (`SKILL.md`)** is the host agent's operating manual: how to select workflows and tiers, fence task scopes, interpret exit codes and worktree state, recover from failures, and tag blind outcomes (`omni runs tag`) from your natural-language responses and confirmed actions.
 
 Omni routes prompts across independent model families with persistent quota/cooldown circuit breakers, non-destructive Git workspace snapshots and rollback, deterministic `--verify` loops, and cross-family adversarial review.
 
@@ -96,7 +96,7 @@ The [example index](examples/README.md) includes a [Claude and Codex starter](ex
 
 ### 4. Drive `omni` Through Your Coding Agent
 
-In normal use, you prompt your host coding agent (for example, with `/omni ...` in Antigravity or via the opt-in always-on rule in [`plugins/omni/README.md`](plugins/omni/README.md#opting-into-always-on-orchestration)), and the agent reads `SKILL.md` to construct, run, and recover `omni` invocations autonomously—and reports the `Run ID` for human blind outcome tagging (running `omni runs tag` only when you request it or confirm the ground-truth outcome, never self-tagging `checked_clean` or `critic_ok`).
+In normal use, you prompt your host coding agent (for example, with `/omni ...` in Antigravity or via the opt-in always-on rule in [`plugins/omni/README.md`](plugins/omni/README.md#opting-into-always-on-orchestration)), and the agent reads `SKILL.md` to construct, run, and recover `omni` invocations autonomously. It also records blind outcomes for you: say "tested it, works great — commit it" and it runs `omni runs tag` for that `Run ID`, with no command to copy and paste (it never self-grades without your signal).
 
 The direct CLI commands below illustrate what the agent invokes under the hood (`omni run` and `omni review` are safe read-only manual smoke tests; `omni refine` is a write-capable example—use a disposable Git checkout if running it manually):
 
