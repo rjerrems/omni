@@ -72,8 +72,10 @@ func TestV010TelemetryCompatibility(t *testing.T) {
 			if !ok {
 				t.Fatal("missing claude provider stats")
 			}
-			if !near(claudeStats.CostUSD, 0.12, 1e-6) || !near(claudeStats.EstimatedCostUSD, 0.1056, 1e-6) {
-				t.Errorf("claude costs = reported=%v est=%v, want reported=0.12 est=0.1056", claudeStats.CostUSD, claudeStats.EstimatedCostUSD)
+			// Reconciled claude/claude-sonnet-5-5 pricing:
+			// 10k * $2.00/1M + 2k * $0.10/1M + 5k * $10.00/1M = $0.02 + $0.0002 + $0.05 = $0.0702.
+			if !near(claudeStats.CostUSD, 0.12, 1e-6) || !near(claudeStats.EstimatedCostUSD, 0.0702, 1e-6) {
+				t.Errorf("claude costs = reported=%v est=%v, want reported=0.12 est=0.0702", claudeStats.CostUSD, claudeStats.EstimatedCostUSD)
 			}
 
 			agyStats, ok := byProv["agy"]

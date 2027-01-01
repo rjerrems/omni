@@ -96,7 +96,7 @@ The [example index](examples/README.md) includes a [Claude and Codex starter](ex
 
 ### 4. Drive `omni` Through Your Coding Agent
 
-In normal use, you prompt your host coding agent (for example, with `/omni ...` in Antigravity or via the opt-in always-on rule in [`plugins/omni/README.md`](plugins/omni/README.md#opting-into-always-on-orchestration)), and the agent reads `SKILL.md` to construct, run, and recover `omni` invocations autonomously. It also records blind outcomes for you: say "tested it, works great — commit it" and it runs `omni runs tag` for that `Run ID`, with no command to copy and paste (it never self-grades without your signal).
+In normal use, you prompt your host coding agent (for example, with `/omni ...` in Antigravity or via the opt-in always-on rule in [`plugins/omni/README.md`](plugins/omni/README.md#opting-into-always-on-orchestration)), and the agent reads `SKILL.md` to construct, run, and recover `omni` invocations autonomously. It also records blind outcomes for you: say "tested it, works great — commit it" and it runs `omni runs tag` for that `Run ID` (tagging `checked_clean` immediately and `shipped` once the commit succeeds), with no command to copy and paste (it never self-grades without your signal).
 
 The direct CLI commands below illustrate what the agent invokes under the hood (`omni run` and `omni review` are safe read-only manual smoke tests; `omni refine` is a write-capable example—use a disposable Git checkout if running it manually):
 

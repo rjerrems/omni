@@ -3,7 +3,7 @@ package telemetry
 import "strings"
 
 // PricingVersion identifies the reference price table.
-const PricingVersion = "2026-11-v1"
+const PricingVersion = "2027-01-v1"
 
 // ModelPricing is a reference price per 1M tokens in USD.
 type ModelPricing struct {
@@ -32,8 +32,8 @@ var ReferencePricing = map[string]ModelPricing{
 	"codex/gpt-6.1-terra":          {UncachedInputPer1M: 1.00, CachedInputPer1M: 0.05, OutputPer1M: 5.00},
 	"codex/gpt-6-luna":             {UncachedInputPer1M: 0.10, CachedInputPer1M: 0.01, OutputPer1M: 0.50},
 	"claude/claude-haiku-5-5":      {UncachedInputPer1M: 1.00, CachedInputPer1M: 0.10, OutputPer1M: 5.00},
-	"claude/claude-sonnet-5-5":     {UncachedInputPer1M: 3.00, CachedInputPer1M: 0.30, OutputPer1M: 15.00},
-	"claude/claude-opus-5-5":       {UncachedInputPer1M: 5.00, CachedInputPer1M: 0.50, OutputPer1M: 25.00},
+	"claude/claude-sonnet-5-5":     {UncachedInputPer1M: 2.00, CachedInputPer1M: 0.10, OutputPer1M: 10.00},
+	"claude/claude-opus-5-5":       {UncachedInputPer1M: 4.00, CachedInputPer1M: 0.20, OutputPer1M: 20.00},
 	"claude/claude-sonnet-5-6":     {UncachedInputPer1M: 2.00, CachedInputPer1M: 0.10, OutputPer1M: 10.00},
 	"claude/claude-opus-5-6":       {UncachedInputPer1M: 4.00, CachedInputPer1M: 0.20, OutputPer1M: 20.00},
 	"agy/gemini-4-carbon-high":     {UncachedInputPer1M: 2.00, CachedInputPer1M: 0.20, OutputPer1M: 12.00},

@@ -11,7 +11,7 @@ description: >-
 
 `omni` is an agent-driven CLI designed to be paired with this skill. It runs from `PATH` and orchestrates enabled provider families (`claude`, `codex`, `agy`).
 
-1. Preflight with `omni status` (G1/G9).
+1. Preflight with `omni status | jq 'del(.experiment.state, .state)'` (G1/G9; omits experiment assignment state).
 2. Select the workflow and tier using §2.
 3. Execute with `--format report` for detail or `--format summary` for gating. Capture the run ID.
 4. Inspect the result and verify the worktree and checks for the task. Recover from non-zero exits using §4.
@@ -21,7 +21,7 @@ See [recipes-and-verify.md](references/recipes-and-verify.md) for commands, reco
 
 ## 1. Guardrails (G1–G9)
 
-- **G1. Route implementation to `refine` and check readiness.** Run `omni status` and inspect `clis.<provider>.{available,disabled,path,version,hint}` (fields may be omitted). A successful status can still report a missing CLI. For headless Claude, use `claude auth login` or export `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in the invoking environment. `omni` does not source shell rc files. Before `refine`, confirm `-C` is a Git repo without submodules or nested `.git` dirs and that the task leaves protected paths alone (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/**`, `.codex/**`, `.gemini/**`, `.agent*/**` at any depth). Inspect failed results before retrying and ask before hand-editing if blocked.
+- **G1. Route implementation to `refine` and check readiness.** Run `omni status | jq 'del(.experiment.state, .state)'` (filter before reading the output) and inspect `clis.<provider>.{available,disabled,path,version,hint}` (fields may be omitted). A successful status can still report a missing CLI. For headless Claude, use `claude auth login` or export `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in the invoking environment. `omni` does not source shell rc files. Before `refine`, confirm `-C` is a Git repo without submodules or nested `.git` dirs and that the task leaves protected paths alone (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/**`, `.codex/**`, `.gemini/**`, `.agent*/**` at any depth). Inspect failed results before retrying and ask before hand-editing if blocked.
 - **G2. Scope, rounds, holistic review & locks.** Keep each `refine` slice focused (~2–3 files, explicit acceptance criteria, ≥1 `--verify`, default `--max-rounds=2`; pass `--critic-tier deep` on high-stakes slices). After `max_rounds`, inspect the remaining findings and narrow the objective before retrying; never repeat an unchanged failing invocation. After multi-slice `refine` chains (≥2 slices) and **before committing**, run one holistic `review --git-diff --tier deep --author <dominant-builder>`. Cap follow-up `refine` remediation passes per slice at **2**; pause and check in with the user if findings expand complexity. **Locking:** `refine` and writable `run`/`dual` hold exclusive `LOCK_EX` per Git repo; `review` and read-only `dual --git-diff` hold shared `LOCK_SH`. Never invoke `omni` inside a `refine` Builder or `--verify` (deadlocks on `LOCK_EX`).
 - **G3. Prompt hygiene & scope fence.** Write plain engineering briefs without routing boilerplate. In `refine`, state observable behavior, invariants, edge cases, and **`Invariants / Non-goals`**; pass plans via `--context-file`; include local test/build results in `review` briefs. Never ask `refine` to revert out-of-scope dirty files to `HEAD` (Critic diffs against invocation baseline).
 - **G4. Output format & run recovery.** Use `--format report` for prose/findings or `--format summary` for low-token gating, and `-f - << 'EOF'` for multi-line prompts. Persisted runs are capped at 50 (`OMNI_RUNS_DIR=off` disables); capture `Run ID` and inspect sections via `omni runs show <run_id> --section response|synthesis|results|findings|verification|claims|attempts` or `--json`.
@@ -29,7 +29,7 @@ See [recipes-and-verify.md](references/recipes-and-verify.md) for commands, reco
 - **G6. Report ground truth only.** Always inspect `Exit`, `Stop`, `Degraded`, `Rollback Failed`, and `Warning`. Never report non-zero `refine` exits as complete or commit after rollback or with `Unresolved Findings` (`review` `rc=4` `unresolved_findings` is valid findings-gated completion; triage `low`/`nit` findings when `review` exits `0` with `Verdict: REJECT` below `--min-severity`).
 - **G7. Badges come from the report.** Copy provider/model names, stop reasons, rounds, actionable counts, and tokens verbatim from the report or `runs show`.
 - **G8. Deterministic, offline, target-scoped `--verify`.** `--verify` runs via `/bin/sh -c` (`NullStdin`, `CI=1`, filtered env, shared `--phase-timeout`) and is **not** a security sandbox. Scope checks to modified packages/tests, confirm unfamiliar verification commands work on the baseline before invoking `refine`, treat `(cached)` test output after edits as a scope bug, run heavy setup host-side before `refine`, and verify any `Test Files Modified` / `Unverified Areas` after convergence (see [recipes-and-verify.md](references/recipes-and-verify.md) §2 for Go patterns).
-- **G9. Automatic pairing & `models.json` policy.** Check `disabled_providers`, active cooldowns (`entries`), and active `experiment` status in `omni status`. Use `omni models status` for effective model policy and `omni experiment status` for `expired`, `capped`, and `config_hash_match`. Expiry stops both new enrollments and retries. Omit `--model`/`--critic-model`/`--builder-effort` on routine `refine` so pairing, tier defaults, and eligible A/B experiments apply. Never bypass cooldowns with `omni quota reset`.
+- **G9. Automatic pairing & `models.json` policy.** Check `disabled_providers`, active cooldowns (`entries`), and active `experiment` status in `omni status | jq 'del(.experiment.state, .state)'`. Use `omni models status` for effective model policy and `omni experiment status | jq 'del(.experiment.state, .state)'` for `expired`, `capped`, and `config_hash_match`. Expiry stops both new enrollments and retries. Omit `--model`/`--critic-model`/`--builder-effort` on routine `refine` so pairing, tier defaults, and eligible A/B experiments apply. Never bypass cooldowns with `omni quota reset`.
 
 ## 2. Subcommand Overview
 
@@ -78,11 +78,11 @@ To turn off a boolean flag, use `--flag=false`. See [routing-and-failover.md](re
 | Exit | `stop_reason` | Worktree State (`refine`) & Required Action |
 |:---:|---|---|
 | `0` | `ok`, `converged` | Verified/converged edits on disk. Inspect `Degraded`, `Rollback Failed`, `Warning`. |
-| `1` | `provider_error` | Restores last verified snapshot or baseline. Inspect `attempts` and run `omni status` / `omni quota status` before retrying. |
+| `1` | `provider_error` | Restores last verified snapshot or baseline. Inspect `attempts` and run `omni status \| jq 'del(.experiment.state, .state)'` (filter before reading the output) / `omni quota status` before retrying. |
 | `2` | `contract_error`, `protected_path_violation`, `critic_mutation`, `rollback_failed` | Correct the invocation or guard violation. If `rollback_failed: true`, run `git status` in the target repo before further writes. |
 | `3` | `verify_failed` (`refine`) | R0 restores baseline. Remediation restores the prior verified snapshot. Inspect `verification` and address the failed check. |
 | `4` | `unresolved_findings` (`review`), `max_rounds` (`refine`), `max_tokens` | Inspect `findings`. Triage gated review results. A stalled or capped `refine` leaves verified, unconverged edits. Check coverage and narrow the scope before retrying. For `max_tokens`, inspect `attempts` and reduce scope or raise the budget if allowed. |
-| `5` | `no_orthogonal_provider` | Routing lacked enough eligible families. Run `omni status` / `omni quota status` and check role, tier, and exclusions. |
+| `5` | `no_orthogonal_provider` | Routing lacked enough eligible families. Run `omni status \| jq 'del(.experiment.state, .state)'` (filter before reading the output) / `omni quota status` and check role, tier, and exclusions. |
 | `124`/`130`/`143` | `timeout`, `cancelled`, `rollback_failed` | Inspect `attempts` and `verification` to identify the interrupted phase. `refine` restores the last verified snapshot or baseline. `refine`/`review` normalize rollback failure to `2`. `run`/`dual` preserve the interrupt exit. |
 
 Always inspect `Rollback Failed` / `rollback_failed` and `Stop` / `stop_reason` independently of exit code. Use `omni runs show <run_id> --section attempts|verification|findings` with one section at a time. If rollback failed, preserve user edits and resolve the worktree state before any retry or commit.
@@ -113,14 +113,15 @@ omni runs tag <run_id|last|wf-<hex16>> --outcome shipped|reverted|checked_clean|
 
 | Dimension | Tag | User signal or confirmed action |
 |---|---|---|
-| Disposition | `shipped` | User-confirmed commit or merge, or approval to ship. |
-| Disposition | `reverted` | User asks to revert, undo, or discard the change. |
-| Correctness | `checked_clean` | User explicitly confirms it is clean/working after reviewing or testing. |
-| Correctness | `silent_bug` | User reports a bug or regression that slipped through. |
-| Critic quality | `critic_ok` | User confirms critic findings were useful/valid. |
-| Critic quality | `critic_noise` | User calls critic findings false positives, nitpicky, or unhelpful. |
+| Disposition | `shipped` | Once the requested commit or merge succeeds, or the user confirms it already occurred (do not tag on approval/request alone). |
+| Disposition | `reverted` | Once the requested revert, undo, or discard succeeds, or the user confirms it already occurred (do not tag on request alone). |
+| Correctness | `checked_clean` | Tag immediately when the user explicitly confirms it is clean/working after reviewing or testing. |
+| Correctness | `silent_bug` | Tag immediately when the user reports a bug or regression that slipped through. |
+| Critic quality | `critic_ok` | Tag immediately when the user confirms critic findings were useful/valid. |
+| Critic quality | `critic_noise` | Tag immediately when the user calls critic findings false positives, nitpicky, or unhelpful. |
 
-- One reply can imply several tags: "tested it, works great — commit it" means `checked_clean` and `shipped`.
+- One reply can imply several tags with different timing: "tested it, works great — commit it" tags `checked_clean` immediately and tags `shipped` once the commit succeeds.
 - **No self-grading:** never tag at the end of a run without a clear user signal or confirmed commit/revert. Your own checks, `--verify`, critic verdicts, and user silence are not signals (in-session self-grading biases rates).
+- **Blind-trial status hygiene:** during an active experiment, raw `omni status` and `omni experiment status` output includes `seen_task_keys`, `enrolled_by_arm`, and `unique_tasks_by_arm` nested under `.experiment.state` and `.state`, respectively. Filter those fields before the output reaches you (for example, `omni status | jq 'del(.experiment.state, .state)'` and `omni experiment status | jq 'del(.experiment.state, .state)'`, or project only CLI/cooldown/expiry/cap fields) until earlier runs are tagged.
 - Record clean outcomes as consistently as failures, use the same follow-up window, and keep experiment arms hidden (never inspect them) until tagging is complete. The three dimensions are independent; the latest tag per dimension wins.
 - Prefer an explicit run ID when sessions overlap. `last` is accepted and `latest` is rejected. A known `wf-<hex16>` works without a saved run. Tagging requires telemetry enabled and a non-empty `workflow_id`, accepts only the six labels, and leaves saved run files untouched.

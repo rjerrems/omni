@@ -7,7 +7,7 @@ Authoritative source reference for `omni`: model configuration, default provider
 ## 1. Providers & Model Config (`models.json`)
 
 `omni` routes across three provider families (resolved from `PATH` as `claude`, `codex`, and `agy`):
-- **Claude (`claude`)**: built-in default `claude-sonnet-5-6`, aliases `sonnet`/`opus`/`haiku`, and `allowed_prefixes: ["claude-"]` (any valid `claude-*` model identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`).
+- **Claude (`claude`)**: built-in default `claude-sonnet-5-6`, aliases `sonnet`/`opus`/`haiku`, and `allowed_prefixes: ["claude-"]` (any valid `claude-*` model identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`). Existing `models.json` files that restrict `allowed_models` to Claude 5.5 models while inheriting the default `balanced`/`deep` tiers still load (and pass `omni models sync`), but model validation rejects the inherited `claude-sonnet-5-6` / `claude-opus-5-6` selections when a workflow tries to use them. To avoid runtime rejection, either add those 5.6 models to `allowed_models` (or switch to `allowed_prefixes: ["claude-"]`) or explicitly pin 5.5 in `tiers`, `default_model`, and `aliases`.
 - **OpenAI Codex (`codex`)**: built-in default `gpt-6.2-sol`, aliases `astra`/`sol`/`terra`/`luna`, and `allowed_prefixes: ["gpt-", "o3", "o4"]`. When `--speed` is omitted, Codex defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.3-astra` (`--speed standard` sends `service_tier="default"`; `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `ultrafast`).
 - **Antigravity Gemini (`agy`)**: built-in default `gemini-helium-medium`, aliases `helium*`/`neon*`, and `allowed_prefixes: ["gemini-helium-", "gemini-4-neon-"]`.
 

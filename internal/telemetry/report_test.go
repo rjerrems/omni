@@ -218,8 +218,8 @@ func TestClaude55ReferencePricing(t *testing.T) {
 		want  float64
 	}{
 		{"claude-haiku-5-5", 6.0},
-		{"claude-sonnet-5-5", 18.0},
-		{"claude-opus-5-5", 30.0},
+		{"claude-sonnet-5-5", 12.0},
+		{"claude-opus-5-5", 24.0},
 	}
 	for _, c := range cases {
 		// 1M uncached input + 1M output; reasoning must not be double-billed.
@@ -229,7 +229,7 @@ func TestClaude55ReferencePricing(t *testing.T) {
 		}
 	}
 	got, _ := EstimateCostUSD("claude", "claude-opus-5-5", 0, 1_000_000, 0, 0)
-	if !near(got, 0.5, 1e-9) {
+	if !near(got, 0.20, 1e-9) {
 		t.Errorf("opus cached = %v", got)
 	}
 	if reasoningForEstimate("claude", &NormalizedUsage{ReasoningTokens: 10}) != 0 {
@@ -238,7 +238,7 @@ func TestClaude55ReferencePricing(t *testing.T) {
 	if reasoningForEstimate("agy", &NormalizedUsage{ReasoningTokens: 10}) != 10 {
 		t.Error("agy reasoning must still be billed")
 	}
-	if PricingVersion != "2026-11-v1" {
+	if PricingVersion != "2027-01-v1" {
 		t.Errorf("PricingVersion = %q", PricingVersion)
 	}
 }
