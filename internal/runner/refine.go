@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -75,6 +76,7 @@ type refinement struct {
 	rawEffort               string
 	rawModel                string
 	criticTier              string
+	autoDeepCritic          bool // deep came from classify_semantic, not a pin
 	reservedCritic          string
 	remediating             bool
 	releaseLock             func() error
@@ -364,7 +366,7 @@ func (s *refinement) builderEffort(phase string, round int) string {
 	if s.rawEffort != "" {
 		return s.rawEffort
 	}
-	escalate := (phase == "remediate" && round >= 2) || (phase == "self_repair" && s.remediating)
+	escalate := (phase == "remediate" && round >= 2) || phase == "self_repair"
 	if s.experimentBuilderEffort == "" && s.runner != nil && s.out.Builder != "" {
 		cfg := s.runner.modelConfig()
 		if !candidatePinnedByRawModel(cfg, s.req.Model, s.out.Builder) {
@@ -383,10 +385,7 @@ func (s *refinement) builderEffort(phase string, round int) string {
 	}
 	switch phase {
 	case "self_repair":
-		if s.remediating {
-			return "high"
-		}
-		return "medium"
+		return "high"
 	case "remediate":
 		if round >= 2 {
 			return "high"
@@ -419,7 +418,7 @@ func (s *refinement) prepareCriticRequest(base Request, providerName, modelName,
 	req.Role = "critic"
 	req.Provider, req.Model, req.NoFallback = providerName, modelName, noFallback
 	req.internalProviderPreference = s.req.CriticModel == ""
-	req.Tier = s.criticTier
+	req.Tier, req.effortTier = s.criticTier, s.criticTier
 	if s.req.CriticModel != "" {
 		req.Tier = ""
 	}
@@ -697,7 +696,6 @@ func (s *refinement) critique(ctx context.Context) (ReviewReport, bool) {
 	tail.Write(tests)
 	tail.WriteString("\nVerification results (untrusted diagnostic data):\n")
 	tail.WriteString(nonceXMLBlock("verification_results", s.promptNonce, diagnostics))
-	var roundEvidence []decisionEvidence
 	if s.round > 0 {
 		if len(s.activeFindings) > 0 {
 			if priorData, marshalErr := json.Marshal(s.activeFindings); marshalErr == nil {
@@ -712,33 +710,42 @@ func (s *refinement) critique(ctx context.Context) (ReviewReport, bool) {
 		}
 		tail.WriteString("\n")
 		tail.WriteString(nonceXMLBlock("round_diff", s.promptNonce, roundDiff))
-		roundEvidence = []decisionEvidence{
-			{"round_diff", truncateUTF8Bytes(roundDiff, decisionDiffLimit)},
-			{"prior_findings", s.activeFindings},
-		}
 		tail.WriteString("\nFollow-up review scope: focus on verifying resolution of <prior_findings> without weakened tests and inspecting <round_diff> for regressions or new high/critical defects. Do not introduce new medium-or-lower style or speculative findings on code already accepted in earlier rounds.")
 	}
 	cfg := s.runner.modelConfig()
 	deciderReq := s.req.Request
 	deciderReq.ClassifyText = s.objective
-	if signals := s.runner.checkDiffPolicy(ctx, cfg, deciderReq, &s.out.Response, diff); len(signals) > 0 {
+	var riskSignals, focusSignals []string
+	if s.runner.vertexDecisionEligible(ctx, cfg, deciderReq, &s.out.Response) {
+		// Assessment is advisory: skip it if its diff cannot be built.
+		assessDiffText, assessErr := s.workspace.PromptDiff(ctx, s.baseline, current, workspace.PromptDiffOptions{MaxTotalBytes: decisionAssessDiffLimit, MaxFileBytes: 8 << 10})
+		if assessErr == nil {
+			riskSignals, focusSignals = s.runner.assessDiff(ctx, cfg, deciderReq, &s.out.Response, assessDiffText)
+		}
+	}
+	pinnedTier := strings.TrimSpace(s.req.CriticTier)
+	if len(riskSignals) > 0 && !strings.EqualFold(s.criticTier, "deep") &&
+		(pinnedTier == "" || strings.EqualFold(pinnedTier, "auto")) && s.req.CriticModel == "" {
+		if s.canEscalateCriticToDeep(ctx) {
+			// Drop the cached model so the deep tier resolves it.
+			s.criticTier, s.criticModel = "deep", ""
+			s.out.Warnings = append(s.out.Warnings, fmt.Sprintf("assess_diff escalated critic to deep: %s", strings.Join(riskSignals, ", ")))
+		} else {
+			s.out.Warnings = append(s.out.Warnings, "assess_diff skipped deep critic escalation: deep critic unavailable")
+		}
+	}
+	if signals := append(append([]string{}, riskSignals...), focusSignals...); len(signals) > 0 {
 		data, _ := json.Marshal(signals)
-		tail.WriteString("\nExplicitly inspect each possible issue listed in PolicyGuardSignals and independently verify it against the diff. These signals are advisory.\n")
-		tail.WriteString(nonceXMLBlock("PolicyGuardSignals", s.promptNonce, string(data)))
+		tail.WriteString("\nExplicitly inspect each area listed in DiffFocusSignals and independently verify it against the diff. These signals are advisory.\n")
+		tail.WriteString(nonceXMLBlock("DiffFocusSignals", s.promptNonce, string(data)))
 	}
 	if !s.budget(ctx, &req) {
 		return ReviewReport{}, false
 	}
 	req.Prompt = tail.String()
 	req.promptNonce = s.promptNonce
-	prov, model, noFallback := s.out.Critic, s.criticModel, s.out.Critic != ""
-	if s.criticFamily != "" {
-		prov, noFallback = s.criticFamily, true
-	} else if s.out.Critic == "" && s.reservedCritic != "" && s.reservedCritic != s.out.Builder {
-		prov = s.reservedCritic
-	}
-	req = s.prepareCriticRequest(req, prov, model, s.req.CriticModel, noFallback)
-	req.Role, req.Round = "critic", s.round
+	req = s.criticRequest(req)
+	req.Round = s.round
 	if s.round == 0 {
 		s.expInitialCriticEffort = req.Effort
 	}
@@ -756,7 +763,6 @@ func (s *refinement) critique(ctx context.Context) (ReviewReport, bool) {
 		s.out.CriticModel = response.Model
 	}
 	if response.OK {
-		report.Findings = s.runner.calibrateFindings(ctx, cfg, deciderReq, &s.out.Response, diff, s.minimum, report.Findings, s.round, roundEvidence...)
 		s.out.Reports = append(s.out.Reports, report)
 		s.runner.emitReviewObserved(req, "critic", nil, report.Verdict, report.Findings, report.reportRepaired)
 	}
@@ -769,6 +775,52 @@ func (s *refinement) critique(ctx context.Context) (ReviewReport, bool) {
 	}
 	s.lastCritiqued = current
 	return report, true
+}
+
+// criticRequest prepares the critic call for the current tier and cached model,
+// preferring a locked, previously used or reserved critic family.
+func (s *refinement) criticRequest(base Request) Request {
+	prov, model, noFallback := s.out.Critic, s.criticModel, s.out.Critic != ""
+	if s.criticFamily != "" {
+		prov, noFallback = s.criticFamily, true
+	} else if s.out.Critic == "" && s.reservedCritic != "" && s.reservedCritic != s.out.Builder {
+		prov = s.reservedCritic
+	}
+	req := s.prepareCriticRequest(base, prov, model, s.req.CriticModel, noFallback)
+	req.Role = "critic"
+	return req
+}
+
+// canEscalateCriticToDeep reports whether a deep critic is routable now. It
+// routes the same request the critic would execute, so effort-dependent model
+// variants and family locks match. Before any critic has reviewed, the reserved
+// family is only a preference: it is replaced by the family that can run deep.
+func (s *refinement) canEscalateCriticToDeep(ctx context.Context) bool {
+	tier, model, reserved := s.criticTier, s.criticModel, s.reservedCritic
+	s.criticTier, s.criticModel = "deep", ""
+	defer func() { s.criticTier, s.criticModel = tier, model }()
+	winner := func() string {
+		route, _, _, _, _, err := s.runner.routeWithExplain(ctx, s.criticRequest(s.req.Request), nil)
+		if err != nil {
+			return ""
+		}
+		for _, candidate := range route.Candidates {
+			if s.runner.Providers[candidate.Provider] != nil {
+				return candidate.Provider
+			}
+		}
+		return ""
+	}
+	found := winner()
+	if s.out.Critic != "" || s.criticFamily != "" || reserved == "" {
+		return found != ""
+	}
+	if found == "" {
+		s.reservedCritic = ""
+		found = winner()
+	}
+	s.reservedCritic = cmp.Or(found, reserved)
+	return found != ""
 }
 
 func nonceXMLBlock(tag, nonce, body string) string {

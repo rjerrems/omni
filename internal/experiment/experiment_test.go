@@ -12,9 +12,14 @@ import (
 )
 
 func TestLookupAndSubcommand(t *testing.T) {
+	wantVersions := map[string]int{
+		IDBuilderEffortAB: 1,
+		IDPairRoutingAB:   1,
+		IDCriticEffortAB:  2,
+	}
 	for _, id := range []string{IDBuilderEffortAB, IDPairRoutingAB, IDCriticEffortAB} {
 		s, ok := Lookup("  " + strings.ToUpper(id) + " ")
-		if !ok || s.ID != id || s.Version != 1 || len(s.Arms) != 2 {
+		if !ok || s.ID != id || s.Version != wantVersions[id] || len(s.Arms) != 2 {
 			t.Fatalf("lookup %s: %+v %v", id, s, ok)
 		}
 		if !s.AllowsSubcommand(" REFINE ") || s.AllowsSubcommand("run") {

@@ -826,7 +826,7 @@ printf '%s' "$model" > ` + modelFile + "\n"
 			name:     "claude injected rejects active model",
 			provider: "claude",
 			cfg:      &custom,
-			req:      Request{Prompt: "hi", Model: "claude-sonnet-5-5"},
+			req:      Request{Prompt: "hi", Model: "claude-sonnet-5-6"},
 			wantErr:  true,
 		},
 		{
@@ -834,7 +834,7 @@ printf '%s' "$model" > ` + modelFile + "\n"
 			provider:  "claude",
 			cfg:       nil,
 			req:       Request{Prompt: "hi"},
-			wantModel: "claude-sonnet-5-5",
+			wantModel: "claude-sonnet-5-6",
 		},
 		{
 			name:      "codex injected default",
@@ -1072,6 +1072,10 @@ func TestAutomaticCriticEffort(t *testing.T) {
 		{"canonical neon-low without raw suffix", "balanced", "neon", "gemini-4-neon-low", "low"},
 		{"carbon historical unpinned", "balanced", "carbon", "gemini-4-carbon-high", "high"},
 		{"carbon-low", "balanced", "carbon-low", "gemini-4-carbon-low", "low"},
+		{"balanced default", "balanced", "", "gpt-6.2-sol", "medium"},
+		{"canonical helium-low", "balanced", "", "gemini-helium-low", "low"},
+		{"fast default", "fast", "", "gpt-6.2-sol", "low"},
+		{"fast with unsuffixed raw model", "FAST", "sol", "gpt-6.2-sol", "low"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

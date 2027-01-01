@@ -77,6 +77,10 @@ func TestProviderFamily(t *testing.T) {
 		{"carbon", "agy"}, {"carbon-high", "agy"},
 		{"neon", "agy"}, {"neon-high", "agy"}, {"neon-xhigh", "agy"}, {"gemini-4-neon-high", "agy"},
 		{"sonnet", "claude"}, {"opus", "claude"}, {"o3", "codex"},
+		{"sonnet-5.6", "claude"}, {"sonnet-5-6", "claude"}, {"opus-5.6", "claude"}, {"opus-5-6", "claude"},
+		{"claude-sonnet-5-6", "claude"}, {"claude-opus-5-6", "claude"},
+		{"sonnet-5.5", "claude"}, {"sonnet-5-5", "claude"}, {"opus-5.5", "claude"}, {"opus-5-5", "claude"},
+		{"claude-sonnet-5-5", "claude"}, {"claude-opus-5-5", "claude"},
 		{" FLASH ", "agy"}, {" CARBON ", "agy"}, {"unknown", ""}, {"", ""},
 		{"gemini-", ""}, {"gpt-5 codex", ""}, {"flashlight", ""}, {"hydrogenated", ""},
 	} {
@@ -482,8 +486,7 @@ func TestCandidatesDeduplicatesProviders(t *testing.T) {
 }
 
 func TestExcludedProvidersSkipModelValidation(t *testing.T) {
-	// Narrow Claude to claude-haiku-5-5 and AGY to gemini-4-hydrogen-high, while leaving
-	// inherited balanced tier models (claude-sonnet-5-5, gemini-4-hydrogen-low) unchanged.
+	// Narrow the Claude and AGY allowlists while retaining their inherited balanced tier models.
 	cfg := provider.DefaultModelConfig()
 	claudePM := cfg.ProviderModels["claude"]
 	claudePM.AllowedPrefixes = []string{}
@@ -980,7 +983,7 @@ func TestOptionsConfigIsolation(t *testing.T) {
 				}
 				return &c
 			},
-			opts:       Options{Provider: "claude", Model: "claude-sonnet-5-5"},
+			opts:       Options{Provider: "claude", Model: "claude-sonnet-5-6"},
 			wantErr:    true,
 			wantErrSub: "unsupported claude model",
 		},

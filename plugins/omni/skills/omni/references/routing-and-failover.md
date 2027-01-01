@@ -7,7 +7,7 @@ Authoritative source reference for `omni`: model configuration, default provider
 ## 1. Providers & Model Config (`models.json`)
 
 `omni` routes across three provider families (resolved from `PATH` as `claude`, `codex`, and `agy`):
-- **Claude (`claude`)**: built-in default `claude-sonnet-5-5`, aliases `sonnet`/`opus`/`haiku`, and `allowed_prefixes: ["claude-"]` (any valid `claude-*` model identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`).
+- **Claude (`claude`)**: built-in default `claude-sonnet-5-6`, aliases `sonnet`/`opus`/`haiku`, and `allowed_prefixes: ["claude-"]` (any valid `claude-*` model identifier matching `^[a-z0-9][a-z0-9.-]*$` is accepted unless narrowed in `models.json`). Existing `models.json` files that restrict `allowed_models` to Claude 5.5 models while inheriting the default `balanced`/`deep` tiers still load (and pass `omni models sync`), but model validation rejects the inherited `claude-sonnet-5-6` / `claude-opus-5-6` selections when a workflow tries to use them. To avoid runtime rejection, either add those 5.6 models to `allowed_models` (or switch to `allowed_prefixes: ["claude-"]`) or explicitly pin 5.5 in `tiers`, `default_model`, and `aliases`.
 - **OpenAI Codex (`codex`)**: built-in default `gpt-6.2-sol`, aliases `astra`/`sol`/`terra`/`luna`, and `allowed_prefixes: ["gpt-", "o3", "o4"]`. When `--speed` is omitted, Codex defaults `service_tier="ultrafast"` on `gpt-6.2-sol` and `gpt-6.3-astra` (`--speed standard` sends `service_tier="default"`; `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, and `gpt-5.6-*` reject `ultrafast`).
 - **Antigravity Gemini (`agy`)**: built-in default `gemini-helium-medium`, aliases `helium*`/`neon*`, and `allowed_prefixes: ["gemini-helium-", "gemini-4-neon-"]`.
 
@@ -23,8 +23,8 @@ Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preferen
 | Tier | `claude` | `codex` | `agy` (`builder` / `run` only unless `deep`) |
 |---|---|---|---|
 | `fast` | `claude-haiku-5-5` | `gpt-6-luna` | `gemini-helium-low` (`helium` alias → `-low`) |
-| `balanced` | `claude-sonnet-5-5` | `gpt-6.2-sol` | `gemini-helium-medium` |
-| `deep` | `claude-opus-5-5` | `gpt-6.3-astra` | `gemini-4-neon-high` (`neon` alias → `-high`; **all roles** incl. `critic`, `review`, `dual`) |
+| `balanced` | `claude-sonnet-5-6` | `gpt-6.2-sol` | `gemini-helium-medium` |
+| `deep` | `claude-opus-5-6` | `gpt-6.3-astra` | `gemini-4-neon-high` (`neon` alias → `-high`; **all roles** incl. `critic`, `review`, `dual`) |
 
 - Any provider in `disabled_providers` is excluded from all tiers and roles.
 - Users who only have 1 or 2 provider CLIs installed can disable unused providers in `models.json` via `"disabled_providers": ["agy"]` (for example).
@@ -55,9 +55,9 @@ Models, tier defaults, `disabled_providers`, `routing_priors`, `pairing_preferen
 
 ### Effort Precedence & `refine` Escalation Ladder
 - **Non-`refine` (`RoleTierEffort` / `DefaultTierEffort`)** when `--effort` omitted: when an unpinned model comes from `role_tiers` with an explicit thinking-level suffix (`-low`, `-medium`, `-high`, `-xhigh`), that suffix takes precedence over generic tier defaults (`fast`→`low`, `balanced`→`medium`, `deep`→`high`).
-- **`refine` Builder**: `balanced` starts at `medium` on R0 `build`, R0 `self_repair`, and R1 `remediate` (`fast` starts at `low`, `deep` starts at `high`, or the configured `role_tiers.builder` suffix when present), escalating to at least `high` on R2+ `remediate` and remediation `self_repair` without lowering a stronger configured suffix.
+- **`refine` Builder**: `balanced` starts at `medium` on R0 `build` and R1 `remediate` (`fast` starts at `low`, `deep` starts at `high`, or the configured `role_tiers.builder` suffix when present), escalating to at least `high` on every `self_repair` (including R0) and R2+ `remediate` without lowering a stronger configured suffix.
 - **`-e X` pins BOTH Builder and Critic** (disabling escalation and effort experiments); prefer `--builder-effort` / `--critic-effort`.
-- **`refine` Critic**: `--critic-tier` defaults to `auto` (`balanced`, or `deep` for non-simple high-risk tasks when Vertex decisions are enabled and critic tier/model are unpinned, or under `pair-routing-ab` when Claude is ineligible).
+- **`refine` Critic**: `--critic-tier` defaults to `auto` (`balanced`, or `deep` for non-simple high-risk tasks or `assess_diff` risk signals when Vertex decisions are enabled and critic tier/model are unpinned, or under `pair-routing-ab` when Claude is ineligible). Unsuffixed critic effort: `fast`→`low`, `balanced`→`medium`, `deep`→`high`.
 
 ---
 
@@ -86,7 +86,9 @@ The decider is off by default. In `models.json`, set `decision_model.enabled` to
 
 - `review --dual` uses semantic deduplication when both reviewers return findings. Matches must be one-to-one and in the same file.
 - `refine` checks for stalls on `round > 0` when actionable findings remain and another remediation round is available. It compares prior findings, current findings, and the caller's `--verify` commands. A confirmed stall with a reason stops early with exit `4`, `max_rounds`, `Error: remediation stalled: ...`, and warning `decision model stopped stalled remediation: ...`.
-- When `"vertex"` is enabled, semantic hooks also run fail-open for task/risk classification (escalating unpinned non-simple `refine` critics to `deep` at `risk_tier == "high"` confidence ≥ 0.85), diff policy signals, finding calibration, degraded-output detection (excluding `refine` `self_repair`), and `research` audit materiality.
+- When `"vertex"` is enabled, semantic hooks also run fail-open for `classify_semantic`, `assess_diff`, degraded-output detection (excluding `refine` `self_repair`), and `research` audit materiality.
+  - `classify_semantic` is escalation-only (complexity never drops; `refine`/`review` keep their task kind). `risk_tier == "high"` at confidence ≥ 0.75 with non-simple complexity makes an unpinned `refine` critic `deep`.
+  - `assess_diff` runs before each `refine` critic pass on up to 96 KiB of diff (8 KiB per file). Signals ≥ 0.80 reach the critic as `<DiffFocusSignals>`; risk signals (not the public-contract/weakened-test/untested-branch focus signals) also raise an unpinned `balanced` critic to `deep`, staying in the family that already reviewed. If no deep critic is routable, it warns and keeps the current one.
 - Providers must be configured, enabled, eligible, and outside cooldown. If the decider cannot obtain a usable result, it fails open to deterministic Go behavior (normal finding merge or remediation), with a `decision model fallback: ...` warning on CLI/stall/merge fallbacks. It skips calls when the context is already cancelled or the token budget is exhausted.
 - Reported decider tokens count toward `--max-tokens`, including failed/invalid attempts, and every executed decision call emits a privacy-safe `decision_evaluated` telemetry event surfaced under `Decisions` in `omni telemetry report`. A decider call can exceed the remaining budget; an overrun exits `4` with `max_tokens`.
 

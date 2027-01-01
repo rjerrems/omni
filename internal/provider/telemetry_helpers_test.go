@@ -156,3 +156,51 @@ func TestAdapterVersionCaching(t *testing.T) {
 		t.Errorf("missing binary = %q", got)
 	}
 }
+
+func TestAdapterVersionSymlinkedMulticall(t *testing.T) {
+	launcher := writeScript(t, `echo "$(basename "$0") 1.0"`)
+	dir := t.TempDir()
+	for _, name := range []string{"alpha", "beta"} {
+		if err := os.Symlink(launcher, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := versionRuns.Load()
+	for _, tc := range []struct{ name, link string }{
+		{"first link", "alpha"},
+		{"second link", "beta"},
+		{"first link cached", "alpha"},
+		{"second link cached", "beta"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := AdapterVersion(context.Background(), filepath.Join(dir, tc.link)), tc.link+" 1.0"; got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+	if n := versionRuns.Load() - before; n != 2 {
+		t.Errorf("subprocess runs = %d, want 2", n)
+	}
+}
+
+func TestAdapterVersionClaudeEnvScrubbed(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "claude")
+	script := "#!/bin/sh\necho \"token=${ANTHROPIC_AUTH_TOKEN-unset} url=${ANTHROPIC_BASE_URL-unset}\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "tok")
+	t.Setenv("ANTHROPIC_BASE_URL", "url")
+	// One binary probed in sequence: toggling the flag must not hit a stale entry.
+	for _, tc := range []struct{ name, flag, want string }{
+		{"unrestricted", "0", "token=tok url=url"},
+		{"subscription only", "1", "token=unset url=unset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OMNI_CLAUDE_SUBSCRIPTION_ONLY", tc.flag)
+			if got := AdapterVersion(context.Background(), bin); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -231,8 +231,8 @@ func TestRefineDeepBuilderCriticEffortIsolation(t *testing.T) {
 			if req.Model != "gpt-6.2-sol" {
 				t.Errorf("criticReqs[%d].Model = %q, want %q", i, req.Model, "gpt-6.2-sol")
 			}
-			if req.Effort != "low" {
-				t.Errorf("criticReqs[%d].Effort = %q, want %q", i, req.Effort, "low")
+			if req.Effort != "medium" {
+				t.Errorf("criticReqs[%d].Effort = %q, want %q", i, req.Effort, "medium")
 			}
 		}
 	})
@@ -272,8 +272,8 @@ func TestRefineDeepBuilderCriticEffortIsolation(t *testing.T) {
 		if criticReq.Model != "gpt-6.2-sol" {
 			t.Errorf("criticReq.Model = %q, want %q", criticReq.Model, "gpt-6.2-sol")
 		}
-		if criticReq.Effort != "low" {
-			t.Errorf("criticReq.Effort = %q, want %q", criticReq.Effort, "low")
+		if criticReq.Effort != "medium" {
+			t.Errorf("criticReq.Effort = %q, want %q", criticReq.Effort, "medium")
 		}
 	})
 }
@@ -428,12 +428,12 @@ func TestRefineCriticModel(t *testing.T) {
 		{name: "historical Carbon rejected", builder: "claude", criticModel: "carbon", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "historical Flash rejected", criticModel: "flash-high", wantCode: 2, wantError: "unsupported agy model"},
 		{name: "historical Gemini rejected", criticModel: "gemini-4-argon-high", wantCode: 2, wantError: "unsupported agy model"},
-		{name: "Claude alias", builder: "codex", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-5"},
+		{name: "Claude alias", builder: "codex", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-6"},
 		{name: "Claude prefix model", builder: "codex", criticModel: "claude-sonnet-4-5", wantFamily: "claude", wantModel: "claude-sonnet-4-5"},
 		{name: "same family", builder: "claude", criticModel: "opus", wantCode: 2, wantError: "orthogonal provider family"},
 		{name: "same blocked family", builder: "claude", criticModel: "opus", blockBuilder: true, wantCode: 2, wantError: "orthogonal provider family"},
 		{name: "inferred builder", builderModel: "gpt-6.1-sol", criticModel: "gpt-6-astra", wantCode: 2, wantError: "orthogonal provider family"},
-		{name: "automatic builder", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-5"},
+		{name: "automatic builder", criticModel: "opus", wantFamily: "claude", wantModel: "claude-opus-5-6"},
 		{name: "unknown model", builder: "claude", criticModel: "unknown", wantCode: 2, wantError: "unknown provider or model"},
 		{name: "unsupported model", builder: "codex", criticModel: "claude-sonnet-4-5", cfg: &narrowedClaude, wantCode: 2, wantError: "unsupported claude model"},
 	} {
@@ -642,8 +642,8 @@ func TestRefineDefaultCodingPairingAndDegradedVerify(t *testing.T) {
 			if !got.OK || got.ReturnCode != 0 || got.StopReason != "converged" {
 				t.Fatalf("Refine() = %+v; want convergence", got)
 			}
-			if got.Builder != "claude" || builderModel != "claude-sonnet-5-5" {
-				t.Errorf("builder = %s/%s; want claude/claude-sonnet-5-5", got.Builder, builderModel)
+			if got.Builder != "claude" || builderModel != "claude-sonnet-5-6" {
+				t.Errorf("builder = %s/%s; want claude/claude-sonnet-5-6", got.Builder, builderModel)
 			}
 			if got.Critic != "codex" || criticModel != "gpt-6.2-sol" {
 				t.Errorf("critic = %s/%s; want codex/gpt-6.2-sol", got.Critic, criticModel)
@@ -1014,7 +1014,7 @@ func TestRefineCriticTierAndEffort(t *testing.T) {
 			criticTier:       "",
 			builderTier:      "fast",
 			wantCriticModel:  "gpt-6.2-sol",
-			wantCriticEffort: "low",
+			wantCriticEffort: "medium",
 			wantBuildEffort:  "low",
 		},
 		{
@@ -1054,7 +1054,7 @@ func TestRefineCriticTierAndEffort(t *testing.T) {
 			builderEffort:    "   ",
 			criticEffort:     "  \t ",
 			wantCriticModel:  "gpt-6.2-sol",
-			wantCriticEffort: "low",
+			wantCriticEffort: "medium",
 			wantBuildEffort:  "medium",
 		},
 	} {
@@ -1319,7 +1319,7 @@ func TestRefineSelfRepairDegradedOutputFailsVerify(t *testing.T) {
 			cfg := semanticTestConfig()
 			r.Config = &cfg
 			r.DecisionClient = decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-				if _, ok := req.Questions["kind"]; ok {
+				if _, ok := req.Questions["complexity"]; ok {
 					return semanticResult(semanticTaskAnswers()), nil
 				}
 				if _, ok := req.Questions["substantive_attempt"]; ok {
@@ -1958,7 +1958,7 @@ func TestRefineCriticNoContextFilesHasUntrustedEvidencePreamble(t *testing.T) {
 	}
 }
 
-func TestRefineRound0SelfRepairEffortEscalatesToMedium(t *testing.T) {
+func TestRefineRound0SelfRepairEffortEscalatesToHigh(t *testing.T) {
 	dir := workflowRepo(t)
 	var efforts []string
 	var models []string
@@ -2041,11 +2041,11 @@ func TestRefineRound0SelfRepairEffortEscalatesToMedium(t *testing.T) {
 	if !got.OK {
 		t.Fatalf("Refine() failed: %+v", got)
 	}
-	if len(efforts) != 2 || efforts[0] != "low" || efforts[1] != "medium" {
-		t.Fatalf("builder efforts = %v, want [low medium]", efforts)
+	if len(efforts) != 2 || efforts[0] != "low" || efforts[1] != "high" {
+		t.Fatalf("builder efforts = %v, want [low high]", efforts)
 	}
-	if len(models) != 2 || models[0] != "gemini-helium-low" || models[1] != "gemini-helium-medium" {
-		t.Fatalf("builder models = %v, want [gemini-helium-low gemini-helium-medium]", models)
+	if len(models) != 2 || models[0] != "gemini-helium-low" || models[1] != "gemini-helium-high" {
+		t.Fatalf("builder models = %v, want [gemini-helium-low gemini-helium-high]", models)
 	}
 }
 

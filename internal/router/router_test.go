@@ -41,7 +41,7 @@ func TestClassification(t *testing.T) {
 
 func TestTierCandidates(t *testing.T) {
 	for _, tc := range []struct{ name, claude string }{
-		{"fast", "claude-haiku-5-5"}, {"balanced", "claude-sonnet-5-5"}, {"deep", "claude-opus-5-5"},
+		{"fast", "claude-haiku-5-5"}, {"balanced", "claude-sonnet-5-6"}, {"deep", "claude-opus-5-6"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			candidates, err := Candidates(Task{}, Options{Tier: tc.name}, quota.State{}, time.Now())
@@ -62,8 +62,8 @@ func TestCodingTierPreference(t *testing.T) {
 	for _, tc := range []struct {
 		tier, firstProvider, firstModel, secondProvider, secondModel string
 	}{
-		{"balanced", "claude", "claude-sonnet-5-5", "codex", "gpt-6.2-sol"},
-		{"deep", "codex", "gpt-6.3-astra", "claude", "claude-opus-5-5"},
+		{"balanced", "claude", "claude-sonnet-5-6", "codex", "gpt-6.2-sol"},
+		{"deep", "codex", "gpt-6.3-astra", "claude", "claude-opus-5-6"},
 		{"fast", "codex", "gpt-6-luna", "claude", "claude-haiku-5-5"},
 	} {
 		t.Run(tc.tier, func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestCacheAffinityAndHardFilters(t *testing.T) {
 		{"expired affinity and circuit", false, true, 2 * time.Minute, "claude", false, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			state := quota.State{Prefixes: map[string]quota.Affinity{task.PrefixHash: {Model: "claude-sonnet-5-5", Until: now.Add(time.Minute)}}}
+			state := quota.State{Prefixes: map[string]quota.Affinity{task.PrefixHash: {Model: "claude-sonnet-5-6", Until: now.Add(time.Minute)}}}
 			if tc.blocked {
 				state.Entries = map[string]quota.Entry{"claude/*": {Until: now.Add(time.Minute)}}
 			}
@@ -196,7 +196,7 @@ func TestPinnedModelsAndNoFallback(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("candidates = %+v, error = %v", candidates, err)
 			}
-			if !tc.wantErr && (len(candidates) != 1 || candidates[0].Model != "claude-opus-5-5") {
+			if !tc.wantErr && (len(candidates) != 1 || candidates[0].Model != "claude-opus-5-6") {
 				t.Fatalf("candidates = %+v", candidates)
 			}
 		})

@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +41,7 @@ func semanticNoul(probability float64) decision2.Answer {
 func semanticTaskAnswers() map[string]decision2.Answer {
 	return map[string]decision2.Answer{
 		"kind": semanticChoice("coding", 0.70), "complexity": semanticChoice("complex", 0.9),
-		"risk_tier": semanticChoice("high", 0.9), "needs_live_web": semanticNoul(0.9),
+		"risk_tier": semanticChoice("high", 0.9),
 	}
 }
 
@@ -59,7 +62,7 @@ func assertSemanticUsage(t *testing.T, usage Response, tokens int) {
 func TestClassifySemantic(t *testing.T) {
 	base := router.Task{Kind: "general", Complexity: "simple", Archetype: "A", PrefixHash: "keep", LegacyPrefixHash: "legacy"}
 	want := base
-	want.Kind, want.Complexity, want.Archetype, want.RiskTier, want.NeedsLiveWeb = "coding", "complex", "B", "high", true
+	want.Kind, want.Complexity, want.Archetype, want.RiskTier = "coding", "complex", "B", "high"
 	dual := want
 	dual.Archetype = "C"
 	for _, tc := range []struct {
@@ -107,7 +110,7 @@ func TestClassifySemantic(t *testing.T) {
 				calls++
 				assertVertexDecisionRequest(t, ctx, req, wantTimeout, "objective")
 				input := req.Input.(string)
-				if len(req.Questions) != 4 || req.Questions["needs_live_web"].Type != "noul" ||
+				if _, ok := req.Questions["needs_live_web"]; ok || len(req.Questions) != 3 ||
 					!strings.Contains(input, "[truncated]") || !utf8.ValidString(input) || strings.Contains(input, "raw prompt") {
 					t.Fatalf("unexpected classification request with %d questions and %d input bytes", len(req.Questions), len(input))
 				}
@@ -191,16 +194,10 @@ func TestVertexDecisionActions(t *testing.T) {
 		answers      map[string]decision2.Answer
 		run          func(*Runner, *provider.ModelConfig, Request)
 	}{
-		{"check_diff_policy", "policy_flagged", 2, map[string]decision2.Answer{
-			"weakened_tests": semanticNoul(1), "unrelated_refactor": semanticNoul(0.9), "secret_or_security_regression": semanticNoul(0),
-		}, func(r *Runner, cfg *provider.ModelConfig, req Request) {
-			r.checkDiffPolicy(context.Background(), cfg, req, &Response{}, "private diff text")
-		}},
-		{"calibrate_findings", "demoted", 1, map[string]decision2.Answer{
-			"sev_0": semanticChoice("false_positive", 1), "grounded_0": semanticNoul(0),
-		}, func(r *Runner, cfg *provider.ModelConfig, req Request) {
-			r.calibrateFindings(context.Background(), cfg, req, &Response{}, "private diff text", "medium", []Finding{{Severity: "medium", Title: "private finding title"}}, 0)
-		}},
+		{"assess_diff", "risk_flagged", 2, diffAnswers(map[string]float64{"auth_or_security": 1, "weakened_tests": 0.9}),
+			func(r *Runner, cfg *provider.ModelConfig, req Request) {
+				r.assessDiff(context.Background(), cfg, req, &Response{}, "private diff text")
+			}},
 		{"merge_dual_findings", "matched", 1, map[string]decision2.Answer{"pair_0_0": semanticNoul(0.9)},
 			func(r *Runner, cfg *provider.ModelConfig, req Request) {
 				r.mergeDualFindings(context.Background(), cfg, req, []Finding{{File: "private.go"}}, []Finding{{File: "private.go"}}, &Response{})
@@ -402,8 +399,8 @@ func TestClassifySemanticRiskConfidence(t *testing.T) {
 		confidence   float64
 		want         string
 	}{
-		{name: "high below threshold", choice: "high", confidence: 0.84, want: ""},
-		{name: "high at threshold", choice: "high", confidence: 0.85, want: "high"},
+		{name: "high below threshold", choice: "high", confidence: 0.74, want: ""},
+		{name: "high at threshold", choice: "high", confidence: 0.75, want: "high"},
 		{name: "medium at 0.70", choice: "medium", confidence: 0.70, want: "medium"},
 		{name: "low at 0.70", choice: "low", confidence: 0.70, want: "low"},
 		{name: "medium below 0.70", choice: "medium", confidence: 0.69, want: ""},
@@ -411,7 +408,8 @@ func TestClassifySemanticRiskConfidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(decisionEnv, "")
 			cfg := semanticTestConfig()
-			r := &Runner{DecisionClient: decisionEvaluatorFunc(func(_ context.Context, _ decision2.Request) (decision2.Response, error) {
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			r := &Runner{Telemetry: &telemetry.Emitter{Path: path}, DecisionClient: decisionEvaluatorFunc(func(_ context.Context, _ decision2.Request) (decision2.Response, error) {
 				answers := semanticTaskAnswers()
 				answers["risk_tier"] = semanticChoice(tc.choice, tc.confidence)
 				return semanticResult(answers), nil
@@ -421,16 +419,83 @@ func TestClassifySemanticRiskConfidence(t *testing.T) {
 			if got.RiskTier != tc.want {
 				t.Errorf("risk tier = %q, want %q", got.RiskTier, tc.want)
 			}
+			wantAction := "none"
+			if tc.want == "high" {
+				wantAction = "risk_high"
+			}
+			if event := onlyDecisionEvent(t, path); event.Action != wantAction {
+				t.Errorf("action = %q, want %q", event.Action, wantAction)
+			}
+		})
+	}
+}
+
+func TestClassifySemanticComplexityEscalationOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, prev, choice string
+		confidence         float64
+		risk, want, action string
+	}{
+		{name: "never downgrades complex", prev: "complex", choice: "simple", confidence: 1, risk: "low", want: "complex", action: "none"},
+		{name: "never downgrades medium", prev: "medium", choice: "simple", confidence: 1, risk: "low", want: "medium", action: "none"},
+		{name: "upgrades", prev: "simple", choice: "medium", confidence: 0.70, risk: "low", want: "medium", action: "complexity_upgraded"},
+		{name: "low confidence", prev: "simple", choice: "complex", confidence: 0.69, risk: "low", want: "simple", action: "none"},
+		{name: "risk takes precedence", prev: "simple", choice: "complex", confidence: 0.9, risk: "high", want: "complex", action: "risk_high"},
+		{name: "fills empty", choice: "simple", confidence: 0.9, risk: "low", want: "simple", action: "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(decisionEnv, "")
+			cfg := semanticTestConfig()
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			r := &Runner{Telemetry: &telemetry.Emitter{Path: path}, DecisionClient: decisionEvaluatorFunc(func(context.Context, decision2.Request) (decision2.Response, error) {
+				answers := semanticTaskAnswers()
+				answers["complexity"] = semanticChoice(tc.choice, tc.confidence)
+				answers["risk_tier"] = semanticChoice(tc.risk, 0.9)
+				return semanticResult(answers), nil
+			})}
+			out := Response{}
+			got := r.classifySemantic(context.Background(), &cfg, Request{Prompt: "p"}, router.Task{Complexity: tc.prev}, &out)
+			if got.Complexity != tc.want {
+				t.Errorf("complexity = %q, want %q", got.Complexity, tc.want)
+			}
+			if event := onlyDecisionEvent(t, path); event.Action != tc.action {
+				t.Errorf("action = %q, want %q", event.Action, tc.action)
+			}
+		})
+	}
+}
+
+func TestClassifySemanticKeepsKindForRefineAndReview(t *testing.T) {
+	for _, subcommand := range []string{"refine", "review"} {
+		t.Run(subcommand, func(t *testing.T) {
+			t.Setenv(decisionEnv, "")
+			cfg := semanticTestConfig()
+			r := &Runner{DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
+				_, complexity := req.Questions["complexity"]
+				_, risk := req.Questions["risk_tier"]
+				if len(req.Questions) != 2 || !complexity || !risk {
+					t.Errorf("questions = %v, want complexity and risk_tier only", req.Questions)
+				}
+				// An unrequested kind answer must be ignored.
+				return semanticResult(semanticTaskAnswers()), nil
+			})}
+			base := router.Task{Kind: "general", Archetype: "A"}
+			out := Response{}
+			got := r.classifySemantic(context.Background(), &cfg, Request{Prompt: "p", Subcommand: subcommand}, base, &out)
+			if got.Kind != base.Kind || got.Archetype != base.Archetype {
+				t.Errorf("kind/archetype = %q/%q, want %q/%q", got.Kind, got.Archetype, base.Kind, base.Archetype)
+			}
 		})
 	}
 }
 
 func TestRefineHighRiskSimpleSkipsDeepCritic(t *testing.T) {
-	for _, tc := range []struct{ complexity, want string }{
-		{"simple", "balanced"},
-		{"medium", "deep"},
+	for _, tc := range []struct{ prompt, complexity, want string }{
+		{"Rename the concurrent persistence helper", "simple", "balanced"},
+		{"Implement concurrent persistence", "medium", "deep"},
+		{"Implement concurrent persistence", "simple", "deep"}, // never downgraded from medium
 	} {
-		t.Run(tc.complexity, func(t *testing.T) {
+		t.Run(tc.complexity+"/"+tc.prompt, func(t *testing.T) {
 			t.Setenv(decisionEnv, "")
 			cfg := semanticTestConfig()
 			r := &Runner{Config: &cfg, DecisionClient: decisionEvaluatorFunc(func(_ context.Context, _ decision2.Request) (decision2.Response, error) {
@@ -439,7 +504,7 @@ func TestRefineHighRiskSimpleSkipsDeepCritic(t *testing.T) {
 				answers["risk_tier"] = semanticChoice("high", 0.9)
 				return semanticResult(answers), nil
 			})}
-			s := refinement{runner: r, req: RefineRequest{Request: Request{Prompt: "Implement concurrent persistence", Sandbox: "workspace-write"}}}
+			s := refinement{runner: r, req: RefineRequest{Request: Request{Prompt: tc.prompt, Sandbox: "workspace-write"}}}
 			if _, ok := s.validateAndNormalize(context.Background()); !ok || s.criticTier != tc.want {
 				t.Fatalf("normalized = %v, critic tier = %q, want %q", ok, s.criticTier, tc.want)
 			}
@@ -447,229 +512,573 @@ func TestRefineHighRiskSimpleSkipsDeepCritic(t *testing.T) {
 	}
 }
 
-func TestCalibrateFindings(t *testing.T) {
+var diffSignalKeys = []string{
+	"auth_or_security", "concurrency_or_locking", "error_recovery_or_leaks", "persistence_or_rollback",
+	"public_contracts", "untested_branches", "weakened_tests",
+}
+
+func diffAnswers(scores map[string]float64) map[string]decision2.Answer {
+	answers := make(map[string]decision2.Answer, len(diffSignalKeys))
+	for _, key := range diffSignalKeys {
+		answers[key] = semanticNoul(scores[key])
+	}
+	return answers
+}
+
+func TestAssessDiff(t *testing.T) {
+	allHigh := make(map[string]float64)
+	for _, key := range diffSignalKeys {
+		allHigh[key] = 1
+	}
+	// 'z' appears nowhere else in the request, so its count is the diff bytes sent.
+	long := strings.Repeat("z", 100<<10)
 	for _, tc := range []struct {
-		name, original, label, env string
-		conf, grounded, scope      float64
-		round                      int
-		demote, failed, missing    bool
+		name, diff, action string
+		scores             map[string]float64
+		risk, focus        []string
+		failure            error
+		skipped            bool
+		incomplete         bool
 	}{
-		{name: "false positive", original: "medium", label: "false_positive", conf: 0.80, grounded: 0.24, demote: true},
-		{name: "nit", original: "high", label: "nit", conf: 0.9, grounded: 0.1, demote: true},
-		{name: "genuine bug", original: "high", label: "high", conf: 0.99, grounded: 0.99},
-		{name: "grounding threshold is strict", original: "medium", label: "nit", conf: 0.99, grounded: 0.25},
-		{name: "uncertain severity", original: "medium", label: "nit", conf: 0.79, grounded: 0.1},
-		{name: "scope creep", original: "medium", label: "medium", conf: 0.7, grounded: 0.8, scope: 0.85, round: 1, demote: true},
-		{name: "scope creep severity veto", original: "medium", label: "critical", conf: 0.7, scope: 0.99, round: 1},
-		{name: "scope creep high graded low", original: "high", label: "low", conf: 0.80, grounded: 0.8, scope: 0.85, round: 1, demote: true},
-		{name: "scope creep high graded nit", original: "high", label: "nit", conf: 0.9, grounded: 0.8, scope: 0.9, round: 1, demote: true},
-		{name: "scope creep high graded false positive", original: "high", label: "false_positive", conf: 0.9, grounded: 0.8, scope: 0.9, round: 1, demote: true},
-		{name: "scope creep high graded medium", original: "high", label: "medium", conf: 0.9, grounded: 0.8, scope: 0.99, round: 1},
-		{name: "scope creep high graded high", original: "high", label: "high", conf: 0.9, grounded: 0.8, scope: 0.99, round: 1},
-		{name: "scope creep high graded critical", original: "high", label: "critical", conf: 0.9, grounded: 0.8, scope: 0.99, round: 1},
-		{name: "scope creep high below confidence threshold", original: "high", label: "low", conf: 0.79, grounded: 0.8, scope: 0.99, round: 1},
-		{name: "scope creep high below scope threshold", original: "high", label: "low", conf: 0.9, grounded: 0.8, scope: 0.84, round: 1},
-		{name: "scope creep high ignored in initial round", original: "high", label: "low", conf: 0.9, grounded: 0.8, scope: 0.99},
-		{name: "scope creep initial round ignored", original: "medium", label: "medium", scope: 0.99},
-		{name: "below gate", original: "low"},
-		{name: "empty report"},
-		{name: "error", original: "medium", failed: true},
-		{name: "missing grounding", original: "medium", label: "nit", conf: 0.99, missing: true},
-		{name: "CLI-only", original: "medium", env: "codex"},
+		{name: "empty diff", diff: " \n", skipped: true},
+		{name: "below threshold", scores: map[string]float64{"auth_or_security": 0.79, "weakened_tests": 0.79}, action: "none"},
+		{name: "at threshold", scores: map[string]float64{"auth_or_security": 0.80}, risk: []string{"auth_or_security"}, action: "risk_flagged"},
+		{name: "risk precedes focus", scores: allHigh, action: "risk_flagged",
+			risk:  []string{"auth_or_security", "concurrency_or_locking", "error_recovery_or_leaks", "persistence_or_rollback"},
+			focus: []string{"public_contracts", "untested_branches", "weakened_tests"}},
+		{name: "focus only", scores: map[string]float64{"weakened_tests": 0.8, "public_contracts": 0.79}, focus: []string{"weakened_tests"}, action: "focus_flagged"},
+		{name: "public contracts is focus only", scores: map[string]float64{"public_contracts": 0.9}, focus: []string{"public_contracts"}, action: "focus_flagged"},
+		{name: "truncation", diff: long, action: "none"},
+		{name: "incomplete answers", scores: allHigh, incomplete: true, action: "none"},
+		{name: "error", failure: errors.New("private failure"), action: "none"},
+		{name: "timeout", failure: fmt.Errorf("private: %w", context.DeadlineExceeded), action: "none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(decisionEnv, tc.env)
+			t.Setenv(decisionEnv, "")
 			cfg := semanticTestConfig()
-			var findings []Finding
-			if tc.original != "" {
-				findings = []Finding{{ID: "note", Severity: "nit"}, {ID: "F1", Severity: tc.original, Title: "Concrete report"}}
-			}
+			path := filepath.Join(t.TempDir(), "events.jsonl")
 			calls := 0
-			r := &Runner{DecisionClient: decisionEvaluatorFunc(func(ctx context.Context, req decision2.Request) (decision2.Response, error) {
+			r := &Runner{Telemetry: &telemetry.Emitter{Path: path}, DecisionClient: decisionEvaluatorFunc(func(ctx context.Context, req decision2.Request) (decision2.Response, error) {
 				calls++
-				assertVertexDecisionRequest(t, ctx, req, 3*time.Second, "objective", "diff", "findings")
-				wantQuestions := 2
-				if tc.round > 0 {
-					wantQuestions++
+				assertVertexDecisionRequest(t, ctx, req, 3*time.Second, "objective", "diff")
+				if len(req.Questions) != len(diffSignalKeys) {
+					t.Errorf("questions = %v", req.Questions)
 				}
-				if len(req.Questions) != wantQuestions || req.Questions["sev_1"].Type != "choice" || req.Questions["grounded_1"].Type != "noul" ||
-					!strings.Contains(req.Input.(string), "[truncated]") {
-					t.Fatalf("unexpected calibration questions: %v", req.Questions)
+				input := req.Input.(string)
+				if tc.name == "truncation" && strings.Count(input, "z") != 96<<10 {
+					t.Errorf("diff bytes = %d, want %d", strings.Count(input, "z"), 96<<10)
 				}
-				if tc.failed {
-					return decision2.Response{}, errors.New("offline")
+				if tc.failure != nil {
+					return decision2.Response{}, tc.failure
 				}
-				answers := map[string]decision2.Answer{"sev_1": semanticChoice(tc.label, tc.conf)}
-				if !tc.missing {
-					answers["grounded_1"] = semanticNoul(tc.grounded)
-				}
-				if tc.round > 0 {
-					answers["scope_creep_1"] = semanticNoul(tc.scope)
+				answers := diffAnswers(tc.scores)
+				if tc.incomplete {
+					delete(answers, "weakened_tests")
 				}
 				return semanticResult(answers), nil
 			})}
-			var out Response
-			got := r.calibrateFindings(context.Background(), &cfg, Request{Prompt: "fix"}, &out, strings.Repeat("x", decisionDiffLimit+10), "medium", findings, tc.round)
-			wantSeverity := tc.original
-			if tc.demote {
-				wantSeverity = "nit"
-				if len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "F1") || !strings.Contains(out.Warnings[0], "Concrete report") {
-					t.Errorf("missing audit warning: %v", out.Warnings)
-				}
-			} else if len(out.Warnings) != 0 {
-				t.Errorf("unexpected warnings: %v", out.Warnings)
+			diff := tc.diff
+			if diff == "" {
+				diff = "private diff"
 			}
-			if len(got) != len(findings) || len(got) > 0 && (got[0] != findings[0] || got[1].Severity != wantSeverity || findings[1].Severity != tc.original) {
-				t.Errorf("calibration = %+v, want severity %q and original unmodified", got, wantSeverity)
+			out := Response{}
+			risk, focus := r.assessDiff(context.Background(), &cfg, Request{Prompt: "private objective"}, &out, diff)
+			if !slices.Equal(risk, tc.risk) || !slices.Equal(focus, tc.focus) {
+				t.Errorf("signals = %v, %v, want %v, %v", risk, focus, tc.risk, tc.focus)
 			}
-			wantCalls, wantTokens := 0, 0
-			if tc.original != "" && tc.original != "low" && tc.env == "" {
-				wantCalls = 1
-				if !tc.failed {
-					wantTokens = 12
-				}
+			if len(out.Warnings) != 0 {
+				t.Errorf("warnings = %v", out.Warnings)
 			}
-			if calls != wantCalls {
-				t.Errorf("calls = %d, want %d", calls, wantCalls)
+			wantTokens := 12
+			if tc.skipped || tc.failure != nil {
+				wantTokens = 0
 			}
 			assertSemanticUsage(t, out, wantTokens)
+			if tc.skipped {
+				if calls != 0 {
+					t.Errorf("calls = %d, want 0", calls)
+				}
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("expected no events, stat error = %v", err)
+				}
+				return
+			}
+			event := onlyDecisionEvent(t, path)
+			if calls != 1 || event.Hook != "assess_diff" || event.Action != tc.action || event.Count != len(tc.risk)+len(tc.focus) {
+				t.Errorf("calls = %d, event = %+v", calls, event)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), "private") {
+				t.Errorf("event contains private evidence: %s", data)
+			}
 		})
 	}
 }
 
-func TestCalibrateReviewGate(t *testing.T) {
+func TestAssessDiffCriticEscalation(t *testing.T) {
 	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
-	t.Setenv(decisionEnv, "")
-	cfg := semanticTestConfig()
-	r := &Runner{Config: &cfg, Providers: map[string]Executor{
-		"codex": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
-			return provider.Result{Response: revision}
-		}),
-	}, DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-		if _, ok := req.Questions["kind"]; ok {
-			return semanticResult(semanticTaskAnswers()), nil
-		}
-		if !strings.Contains(req.Input.(string), "diff --git a/main.go b/main.go") {
-			t.Fatalf("calibration missing git diff: %v", req.Input)
-		}
-		return semanticResult(map[string]decision2.Answer{
-			"sev_0": semanticChoice("false_positive", 0.95), "grounded_0": semanticNoul(0.1),
-		}), nil
-	})}
-	got := r.Review(context.Background(), ReviewRequest{GitDiff: true, Request: Request{Dir: workflowRepo(t), Prompt: "review", Provider: "codex"}})
-	if !got.OK || got.ActionableCount != 0 || got.TokensUsed != 24 || got.Verdict != "PASS" ||
-		len(got.Findings) != 1 || got.Findings[0].Severity != "nit" || got.Reports[0].Findings[0].Severity != "high" {
-		t.Fatalf("calibrated review = %+v", got)
+	finding := `{"verdict":"revise","summary":"fix","findings":[{"id":"F1","severity":"high","category":"correctness","file":"main.go","line":1,"title":"bug","trigger":"input","remediation":"fix it"}],"inspected_scope":["main.go"],"unverified_areas":[]}`
+	base := provider.DefaultModelConfig()
+	balanced, _ := base.TierModel("critic", "balanced", "codex")
+	deep, _ := base.TierModel("critic", "deep", "codex")
+	if balanced == deep {
+		t.Fatalf("test requires distinct critic models, got %q", deep)
 	}
-}
-
-func TestCalibrateReviewSkipsEmptyDiff(t *testing.T) {
-	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
-	t.Setenv(decisionEnv, "")
-	cfg := semanticTestConfig()
-	r := &Runner{Config: &cfg, Providers: map[string]Executor{
-		"codex": executorFunc(func(context.Context, provider.Request) provider.Result {
-			return provider.Result{Response: revision}
-		}),
-	}, DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-		if _, ok := req.Questions["kind"]; !ok {
-			t.Fatalf("unexpected decision without a diff: %v", req.Questions)
-		}
-		return semanticResult(semanticTaskAnswers()), nil
-	})}
-	got := r.Review(context.Background(), ReviewRequest{Request: Request{Dir: workflowRepo(t), Prompt: "review", Provider: "codex"}})
-	if got.OK || got.StopReason != "unresolved_findings" || got.ActionableCount != 1 || got.TokensUsed != 12 ||
-		len(got.Findings) != 1 || len(got.Reports) != 1 || len(got.Reports[0].Findings) != 1 ||
-		got.Findings[0] != got.Reports[0].Findings[0] || got.Findings[0].Severity != "high" {
-		t.Fatalf("review without diff = %+v", got)
-	}
-	var out Response
-	findings := r.calibrateFindings(t.Context(), &cfg, Request{Prompt: "review"}, &out, " \n\t", "medium", got.Findings, 0)
-	if len(findings) != 1 || findings[0] != got.Findings[0] || out.TokensUsed != 0 {
-		t.Fatalf("calibration with whitespace-only diff = %+v, usage = %d", findings, out.TokensUsed)
-	}
-}
-
-func TestDiffPolicyCriticContext(t *testing.T) {
-	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
+	const escalatedPrefix = "assess_diff escalated critic to deep:"
+	const skipped = "assess_diff skipped deep critic escalation: deep critic unavailable"
 	for _, tc := range []struct {
-		name                  string
-		failed, malformed     bool
-		wantNote, wantWarning bool
+		name, tier, model, signal  string
+		riskFrom                   int // first assessment reporting risk
+		blockDeep, incomplete      bool
+		wantModels                 []string
+		wantEscalations, wantSkips int
 	}{
-		{name: "both signals at threshold", wantNote: true, wantWarning: true},
-		{name: "transport error", failed: true},
-		{name: "incomplete answers", malformed: true},
+		{name: "round 0 escalates and stays deep", wantModels: []string{deep, deep}, wantEscalations: 1},
+		{name: "round 1 drops cached balanced model", riskFrom: 1, wantModels: []string{balanced, deep}, wantEscalations: 1},
+		{name: "public_contracts advisory only", signal: "public_contracts", wantModels: []string{balanced, balanced}},
+		{name: "already deep", tier: "deep", wantModels: []string{deep, deep}},
+		{name: "pinned tier", tier: "balanced", wantModels: []string{balanced, balanced}},
+		{name: "pinned model", model: balanced, wantModels: []string{balanced, balanced}},
+		{name: "incomplete answers", incomplete: true, wantModels: []string{balanced, balanced}},
+		{name: "deep blocked", blockDeep: true, wantModels: []string{balanced, balanced}, wantSkips: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(decisionEnv, "")
+			signal := tc.signal
+			if signal == "" {
+				signal = "auth_or_security"
+			}
+			escalated := escalatedPrefix + " " + signal
+			cfg := semanticTestConfig()
+			cfg.Providers = []string{"claude", "codex"}
+			dir := workflowRepo(t)
+			store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+			if tc.blockDeep {
+				if err := store.Record(context.Background(), "codex", deep, quota.RateLimited, "", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			builds, assessments := 0, 0
+			var models []string
+			r := &Runner{Config: &cfg, Store: store, Providers: map[string]Executor{
+				"claude": executorFunc(func(context.Context, provider.Request) provider.Result {
+					builds++
+					if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(fmt.Sprintf("package main\n// v%d\n", builds)), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					return provider.Result{Response: "Built"}
+				}),
+				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
+					wantNote := !tc.incomplete && len(models) >= tc.riskFrom
+					models = append(models, req.Model)
+					if got := strings.Contains(req.Prompt, "<DiffFocusSignals nonce="); got != wantNote {
+						t.Errorf("focus block present = %v, want %v", got, wantNote)
+					}
+					if wantNote && (!strings.Contains(req.Prompt, signal) || strings.Contains(req.Prompt, "injected_key")) {
+						t.Errorf("unexpected focus signals: %s", req.Prompt)
+					}
+					if len(models) == 1 {
+						return provider.Result{Response: finding}
+					}
+					return provider.Result{Response: approval}
+				}),
+			}, DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
+				if _, ok := req.Questions["auth_or_security"]; !ok {
+					return decision2.Response{}, errors.New("offline")
+				}
+				scores := map[string]float64{}
+				if assessments >= tc.riskFrom {
+					scores[signal] = 0.9
+				}
+				assessments++
+				answers := diffAnswers(scores)
+				answers["injected_key"] = semanticNoul(1)
+				if tc.incomplete {
+					delete(answers, "weakened_tests")
+				}
+				return semanticResult(answers), nil
+			})}
+			got := r.Refine(context.Background(), RefineRequest{
+				Request: Request{Prompt: "fix", Dir: dir, Provider: "claude"}, CriticTier: tc.tier, CriticModel: tc.model,
+			})
+			warnings := strings.Join(got.Warnings, "\n")
+			if !got.OK || got.Critic != "codex" || !slices.Equal(models, tc.wantModels) ||
+				strings.Count(warnings, escalated) != tc.wantEscalations ||
+				(tc.wantEscalations == 0 && strings.Contains(warnings, escalatedPrefix)) ||
+				strings.Count(warnings, skipped) != tc.wantSkips {
+				t.Fatalf("critic models = %v, want %v; response = %+v", models, tc.wantModels, got)
+			}
+		})
+	}
+}
+
+// refineCriticRun runs a refine with a claude builder and records critic calls
+// as "provider/model/effort". The first review requests one remediation.
+func refineCriticRun(t *testing.T, cfg provider.ModelConfig, store *quota.Store, req RefineRequest, answers func(decision2.Request) decision2.Response) (RefineResponse, []string) {
+	t.Helper()
+	finding := `{"verdict":"revise","summary":"fix","findings":[{"id":"F1","severity":"high","category":"correctness","file":"main.go","line":1,"title":"bug","trigger":"input","remediation":"fix it"}],"inspected_scope":["main.go"],"unverified_areas":[]}`
+	dir := workflowRepo(t)
+	builds := 0
+	var critics []string
+	r := &Runner{Config: &cfg, Store: store, Providers: map[string]Executor{}, DecisionClient: decisionEvaluatorFunc(
+		func(_ context.Context, q decision2.Request) (decision2.Response, error) { return answers(q), nil },
+	)}
+	for _, name := range cfg.Providers {
+		r.Providers[name] = executorFunc(func(_ context.Context, call provider.Request) provider.Result {
+			if call.Sandbox != "read-only" {
+				builds++
+				if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(fmt.Sprintf("package main\n// v%d\n", builds)), 0o644); err != nil {
+					t.Error(err)
+				}
+				return provider.Result{Response: "Built"}
+			}
+			critics = append(critics, name+"/"+call.Model+"/"+call.Effort)
+			if len(critics) == 1 {
+				return provider.Result{Response: finding}
+			}
+			return provider.Result{Response: approval}
+		})
+	}
+	req.Dir, req.Prompt = dir, "Implement concurrent persistence"
+	return r.Refine(context.Background(), req), critics
+}
+
+func TestRefineSemanticDeepCriticFallback(t *testing.T) {
+	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
+	const skipped = "classify_semantic skipped deep critic escalation: deep critic unavailable"
+	for _, tc := range []struct {
+		name, tier string
+		wantCode   ExitCode
+	}{
+		{name: "automatic falls back to balanced", wantCode: ExitOK},
+		{name: "explicit deep is preserved", tier: "deep", wantCode: ExitNoOrthogonalProvider},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(decisionEnv, "")
+			cfg := semanticTestConfig()
+			cfg.Providers = []string{"claude", "codex"}
+			deep, _ := cfg.TierModel("critic", "deep", "codex")
+			balanced, _ := cfg.TierModel("critic", "balanced", "codex")
+			store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+			if err := store.Record(context.Background(), "codex", deep, quota.RateLimited, "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			got, critics := refineCriticRun(t, cfg, store, RefineRequest{
+				Request: Request{Provider: "claude", NoFallback: true}, CriticTier: tc.tier,
+			}, func(q decision2.Request) decision2.Response {
+				if _, ok := q.Questions["risk_tier"]; !ok {
+					return semanticResult(diffAnswers(nil))
+				}
+				answers := semanticTaskAnswers()
+				answers["risk_tier"] = semanticChoice("high", 0.80)
+				return semanticResult(answers)
+			})
+			if got.ReturnCode != int(tc.wantCode) {
+				t.Fatalf("response = %+v, want exit %d", got, tc.wantCode)
+			}
+			warned := strings.Contains(strings.Join(got.Warnings, "\n"), skipped)
+			if warned != (tc.wantCode == ExitOK) {
+				t.Errorf("warnings = %v", got.Warnings)
+			}
+			if tc.wantCode == ExitOK && (len(critics) != 2 || !strings.HasPrefix(critics[0], "codex/"+balanced+"/")) {
+				t.Errorf("critics = %v, want codex %s", critics, balanced)
+			}
+		})
+	}
+}
+
+func TestRefineRoundZeroEscalationLeavesReservedCritic(t *testing.T) {
+	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
+	t.Setenv(decisionEnv, "")
+	cfg := semanticTestConfig()
+	cfg.Providers = []string{"claude", "codex", "agy"}
+	run := func(store *quota.Store, risk float64, onAssess func(int)) (RefineResponse, []string) {
+		assessed := 0
+		return refineCriticRun(t, cfg, store, RefineRequest{Request: Request{Provider: "claude"}}, func(q decision2.Request) decision2.Response {
+			if _, ok := q.Questions["auth_or_security"]; ok {
+				assessed++
+				onAssess(assessed)
+				return semanticResult(diffAnswers(map[string]float64{"auth_or_security": risk}))
+			}
+			return semanticResult(nil)
+		})
+	}
+	newStore := func() *quota.Store { return &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")} }
+	// Without risk, the critic that runs is the reserved family.
+	control, _ := run(newStore(), 0, func(int) {})
+	if !control.OK || control.Critic != "codex" {
+		t.Fatalf("control = %+v, want a codex critic", control)
+	}
+	// The reserved family allows its balanced critic model but not its deep one,
+	// so routing with it fails and only the unpinned retry can escalate.
+	original := cfg.ProviderModels["codex"]
+	restricted := original
+	restricted.RoleAllowedPrefixes = map[string][]string{"critic": {"gpt-6.2-sol"}}
+	cfg.ProviderModels["codex"] = restricted
+	const thirdDeep = "gemini-4-neon-high"
+
+	got, critics := run(newStore(), 0.9, func(int) {})
+	if !got.OK || got.Critic != "agy" || len(critics) != 2 ||
+		!strings.HasPrefix(critics[0], "agy/"+thirdDeep+"/") || !strings.HasPrefix(critics[1], "agy/"+thirdDeep+"/") ||
+		!strings.Contains(strings.Join(got.Warnings, "\n"), "assess_diff escalated critic to deep") {
+		t.Fatalf("critics = %v, response = %+v", critics, got)
+	}
+
+	// Before round one, another deep critic appears and the first one cools
+	// down: the family lock must fail rather than switch reviewers.
+	store := newStore()
+	got, critics = run(store, 0.9, func(call int) {
+		if call != 2 {
+			return
+		}
+		cfg.ProviderModels["codex"] = original
+		if err := store.Record(context.Background(), "agy", thirdDeep, quota.RateLimited, "", time.Now()); err != nil {
+			t.Error(err)
+		}
+	})
+	if got.OK || got.Critic != "agy" || len(critics) != 1 {
+		t.Fatalf("locked critics = %v, response = %+v", critics, got)
+	}
+}
+
+// A pinned builder model in cooldown still falls back so that the sole deep
+// critic can be reserved, unless that critic is the pinned model's own family.
+func TestRefineSemanticDeepCriticPinnedBuilderModel(t *testing.T) {
+	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
+	t.Setenv(decisionEnv, "")
+	const pinned = "claude-sonnet-5-5"
+	const skipped = "classify_semantic skipped deep critic escalation: deep critic unavailable"
+	for _, tc := range []struct {
+		name, deepFamily, balancedFamily string
+		providers                        []string
+		wantCritic                       string
+		wantSkipped                      bool
+	}{
+		{name: "third family builds for sole deep critic", providers: []string{"claude", "codex", "agy"},
+			deepFamily: "codex", wantCritic: "codex/gpt-6.3-astra"},
+		// The first fallback builder is the balanced critic's family.
+		{name: "sole deep critic in pinned family", providers: []string{"claude", "codex", "agy"},
+			deepFamily: "claude", balancedFamily: "codex", wantCritic: "codex/gpt-6.1-terra", wantSkipped: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := semanticTestConfig()
-			dir := workflowRepo(t)
-			var policyCalls, criticCalls, calibrationCalls int
-			r := &Runner{Config: &cfg, Providers: map[string]Executor{
-				"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result {
-					if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n// changed\n"), 0644); err != nil {
-						t.Fatal(err)
-					}
-					return provider.Result{Response: "Built", TokensUsed: 2}
-				}),
-				"codex": executorFunc(func(_ context.Context, req provider.Request) provider.Result {
-					criticCalls++
-					if got := strings.Contains(req.Prompt, "<PolicyGuardSignals nonce="); got != tc.wantNote {
-						t.Errorf("critic policy note present = %v, want %v", got, tc.wantNote)
-					}
-					if tc.wantNote && (!strings.Contains(req.Prompt, "weakened_tests") || !strings.Contains(req.Prompt, "secret_or_security_regression") ||
-						strings.Contains(req.Prompt, "unrelated_refactor") || strings.Contains(req.Prompt, "injected_key")) {
-						t.Errorf("incorrect policy signals in critic prompt: %s", req.Prompt)
-					}
-					if tc.wantNote {
-						return provider.Result{Response: revision, TokensUsed: 3}
-					}
-					return provider.Result{Response: approval, TokensUsed: 3}
-				}),
-			}, DecisionClient: decisionEvaluatorFunc(func(ctx context.Context, req decision2.Request) (decision2.Response, error) {
-				if _, ok := req.Questions["kind"]; ok {
-					return semanticResult(semanticTaskAnswers()), nil
+			cfg.Providers = tc.providers
+			store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+			block := func(name, model string) {
+				if err := store.Record(context.Background(), name, model, quota.RateLimited, "", time.Now()); err != nil {
+					t.Fatal(err)
 				}
-				if _, ok := req.Questions["sev_0"]; ok {
-					calibrationCalls++
-					return semanticResult(map[string]decision2.Answer{
-						"sev_0": semanticChoice("false_positive", 0.95), "grounded_0": semanticNoul(0.1),
-					}), nil
-				}
-				policyCalls++
-				assertVertexDecisionRequest(t, ctx, req, 3*time.Second, "objective", "diff")
-				if len(req.Questions) != 3 || criticCalls != 0 || !strings.Contains(req.Input.(string), "+// changed") {
-					t.Errorf("bad diff policy request or phase ordering: %v", req.Questions)
-				}
-				switch {
-				case tc.failed:
-					return decision2.Response{}, errors.New("offline")
-				case tc.malformed:
-					return semanticResult(map[string]decision2.Answer{"weakened_tests": semanticNoul(0.99)}), nil
-				default:
-					return semanticResult(map[string]decision2.Answer{
-						"weakened_tests": semanticNoul(0.85), "unrelated_refactor": semanticNoul(0.84),
-						"secret_or_security_regression": semanticNoul(0.99), "injected_key": semanticNoul(1),
-					}), nil
-				}
-			})}
-			got := r.Refine(context.Background(), RefineRequest{
-				Request: Request{Prompt: "fix", Dir: dir, Provider: "claude"}, CriticModel: cfg.ProviderModels["codex"].DefaultModel,
-			})
-			wantTokens := 29
-			switch {
-			case tc.wantNote:
-				wantTokens = 41
-				if calibrationCalls != 1 || len(got.Findings) != 1 || got.Findings[0].Severity != "nit" ||
-					got.ActionableCount != 0 || !strings.Contains(strings.Join(got.Warnings, "\n"), "demoted") {
-					t.Errorf("post-critic calibration calls=%d response=%+v", calibrationCalls, got)
-				}
-			case tc.failed:
-				wantTokens = 17
 			}
-			if !got.OK || got.TokensUsed != wantTokens || policyCalls != 1 || criticCalls != 1 ||
-				strings.Contains(strings.Join(got.Warnings, "\n"), "secret or security regression") != tc.wantWarning {
-				t.Fatalf("policy calls=%d critic calls=%d response=%+v", policyCalls, criticCalls, got)
+			block("claude", pinned)
+			for name, tiers := range map[string]map[string]string{
+				"claude": {"balanced": "claude-haiku-5-5", "deep": "claude-opus-5-6"},
+				"codex":  {"balanced": "gpt-6.1-terra", "deep": "gpt-6.3-astra"},
+				"agy":    {"balanced": "gemini-4-neon-medium", "deep": "gemini-4-neon-high"},
+			} {
+				pc := cfg.ProviderModels[name]
+				pc.RoleTiers = map[string]map[string]string{"critic": tiers}
+				cfg.ProviderModels[name] = pc
+				if name != tc.balancedFamily {
+					block(name, tiers["balanced"])
+				}
+				if name != tc.deepFamily {
+					block(name, tiers["deep"])
+				}
+			}
+			got, critics := refineCriticRun(t, cfg, store, RefineRequest{Request: Request{Model: pinned}}, func(q decision2.Request) decision2.Response {
+				if _, ok := q.Questions["risk_tier"]; ok {
+					return semanticResult(semanticTaskAnswers())
+				}
+				return semanticResult(diffAnswers(nil))
+			})
+			warned := strings.Contains(strings.Join(got.Warnings, "\n"), skipped)
+			if !got.OK || got.Builder == "claude" || len(critics) != 2 || !strings.HasPrefix(critics[0], tc.wantCritic+"/") ||
+				strings.HasPrefix(critics[0], got.Builder+"/") || warned != tc.wantSkipped {
+				t.Fatalf("critics = %v, response = %+v", critics, got)
+			}
+		})
+	}
+}
+
+func TestRefineSemanticDeepCriticBuilderFallback(t *testing.T) {
+	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
+	t.Setenv(decisionEnv, "")
+	// Critic models differ from builder models, so cooldowns hit only critics.
+	const claudeBalanced, codexBalanced = "claude-sonnet-5-5", "gpt-6.1-terra"
+	for _, tc := range []struct {
+		name                    string
+		blockBalanced           bool
+		wantBuilder, wantCritic string
+	}{
+		{name: "requested builder kept while balanced can pair", wantBuilder: "claude", wantCritic: "codex/" + codexBalanced},
+		{name: "requested builder yields to sole deep critic", blockBalanced: true, wantBuilder: "codex", wantCritic: "claude/claude-opus-5-6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := semanticTestConfig()
+			cfg.Providers = []string{"claude", "codex"}
+			claude := cfg.ProviderModels["claude"]
+			claude.RoleTiers = map[string]map[string]string{"critic": {"balanced": claudeBalanced, "deep": "claude-opus-5-6"}}
+			cfg.ProviderModels["claude"] = claude
+			codex := cfg.ProviderModels["codex"]
+			codex.RoleTiers = map[string]map[string]string{"critic": {"balanced": codexBalanced, "deep": "gpt-6.3-astra"}}
+			cfg.ProviderModels["codex"] = codex
+			store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+			block := func(name, model string) {
+				if err := store.Record(context.Background(), name, model, quota.RateLimited, "", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			block("codex", "gpt-6.3-astra")
+			if tc.blockBalanced {
+				block("claude", claudeBalanced)
+				block("codex", codexBalanced)
+			}
+			got, critics := refineCriticRun(t, cfg, store, RefineRequest{Request: Request{Provider: "claude"}}, func(q decision2.Request) decision2.Response {
+				if _, ok := q.Questions["risk_tier"]; ok {
+					return semanticResult(semanticTaskAnswers())
+				}
+				return semanticResult(diffAnswers(nil))
+			})
+			if !got.OK || got.Builder != tc.wantBuilder || len(critics) != 2 || !strings.HasPrefix(critics[0], tc.wantCritic+"/") {
+				t.Fatalf("critics = %v, response = %+v", critics, got)
+			}
+		})
+	}
+}
+
+// The stub git logs patch diffs, which only PromptDiff runs. A two-round refine
+// builds three for the critic and one more per round for assess_diff.
+func TestRefineAssessmentDiff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("stub git is a shell script")
+	}
+	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case " $* " in
+*" diff --src-prefix=a/ "*)
+	echo diff >>"$DIFF_LOG"
+	n=$(($(wc -l <"$DIFF_LOG")))
+	case " $FAIL_DIFFS " in *" $n "*) exit 1 ;; esac ;;
+esac
+exec "$REAL_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tc := range []struct {
+		name, fail            string
+		disabled, excluded    []string
+		wantDiffs, wantAssess int
+	}{
+		{name: "eligible", wantDiffs: 5, wantAssess: 2},
+		{name: "vertex disabled", disabled: []string{"vertex"}, wantDiffs: 3},
+		{name: "vertex excluded", excluded: []string{"vertex"}, wantDiffs: 3},
+		{name: "assessment diff fails", fail: "2 5", wantDiffs: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(decisionEnv, "")
+			log := filepath.Join(t.TempDir(), "diffs")
+			t.Setenv("DIFF_LOG", log)
+			t.Setenv("FAIL_DIFFS", tc.fail)
+			cfg := semanticTestConfig()
+			cfg.Providers = []string{"claude", "codex"}
+			cfg.DisabledProviders = tc.disabled
+			assessed := 0
+			store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+			got, critics := refineCriticRun(t, cfg, store, RefineRequest{Request: Request{Provider: "claude", Exclude: tc.excluded}}, func(q decision2.Request) decision2.Response {
+				if _, ok := q.Questions["auth_or_security"]; ok {
+					assessed++
+					return semanticResult(diffAnswers(nil))
+				}
+				return semanticResult(nil)
+			})
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diffs := strings.Count(string(data), "\n"); !got.OK || len(critics) != 2 || diffs != tc.wantDiffs || assessed != tc.wantAssess {
+				t.Fatalf("diffs = %d, assessments = %d, critics = %v, response = %+v", diffs, assessed, critics, got)
+			}
+		})
+	}
+}
+
+func TestRefinePinnedCriticModelKeepsTierEffort(t *testing.T) {
+	t.Setenv("OMNI_LOCK_DIR", t.TempDir())
+	t.Setenv(decisionEnv, "off")
+	cfg := provider.DefaultModelConfig()
+	cfg.Providers = []string{"claude", "codex"}
+	store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+	got, critics := refineCriticRun(t, cfg, store, RefineRequest{
+		Request: Request{Provider: "claude"}, CriticTier: "fast", CriticModel: "sol",
+	}, func(decision2.Request) decision2.Response { return decision2.Response{} })
+	if !got.OK || len(critics) != 2 || !strings.HasSuffix(critics[0], "/low") || !strings.HasSuffix(critics[1], "/low") {
+		t.Fatalf("critics = %v, response = %+v", critics, got)
+	}
+}
+
+func TestVertexDecisionEligible(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		req       Request
+		tokens    int
+		want      bool
+	}{
+		{name: "enabled", want: true},
+		{name: "off", env: "off"},
+		{name: "CLI pin", env: "codex"},
+		{name: "excluded", req: Request{Exclude: []string{" Vertex "}}},
+		{name: "budget spent", req: Request{MaxTokens: 5}, tokens: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(decisionEnv, tc.env)
+			cfg := semanticTestConfig()
+			got := (&Runner{}).vertexDecisionEligible(context.Background(), &cfg, tc.req, &Response{TokensUsed: tc.tokens})
+			if got != tc.want {
+				t.Errorf("eligible = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeepCriticProbeUsesEffectiveModel(t *testing.T) {
+	cfg := provider.DefaultModelConfig()
+	agy := cfg.ProviderModels["agy"]
+	agy.RoleAllowedPrefixes = map[string][]string{"critic": {"gemini-helium-", "gemini-4-neon-"}}
+	agy.RoleTiers = map[string]map[string]string{"critic": {"balanced": "gemini-helium-medium", "deep": "gemini-4-neon-high"}}
+	cfg.ProviderModels["agy"] = agy
+	for _, tc := range []struct {
+		blocked string
+		want    bool
+	}{
+		{blocked: "gemini-4-neon-xhigh", want: false},
+		{blocked: "gemini-4-neon-high", want: true}, // configured, but not what would run
+	} {
+		t.Run(tc.blocked, func(t *testing.T) {
+			store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
+			if err := store.Record(context.Background(), "agy", tc.blocked, quota.RateLimited, "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			s := refinement{
+				runner:       &Runner{Config: &cfg, Store: store, Providers: map[string]Executor{"agy": executorFunc(nil)}},
+				req:          RefineRequest{Request: Request{Prompt: "fix"}, CriticEffort: "xhigh"},
+				criticFamily: "agy", criticTier: "balanced", criticModel: "gemini-helium-xhigh",
+			}
+			if got := s.canEscalateCriticToDeep(context.Background()); got != tc.want {
+				t.Errorf("routable = %v, want %v", got, tc.want)
+			}
+			if s.criticTier != "balanced" || s.criticModel != "gemini-helium-xhigh" {
+				t.Errorf("probe changed critic to %q/%q", s.criticTier, s.criticModel)
 			}
 		})
 	}
@@ -730,7 +1139,7 @@ func TestDegradedSemanticFallback(t *testing.T) {
 			return provider.Result{Response: "The mutex serializes access.", TokensUsed: 3}
 		}),
 	}, DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-		if _, ok := req.Questions["kind"]; ok {
+		if _, ok := req.Questions["complexity"]; ok {
 			return semanticResult(semanticTaskAnswers()), nil
 		}
 		score := 0.95
@@ -808,7 +1217,7 @@ func TestReviewDualClassifiesOnce(t *testing.T) {
 		"codex":  executorFunc(func(_ context.Context, _ provider.Request) provider.Result { return provider.Result{Response: empty} }),
 		"claude": executorFunc(func(_ context.Context, _ provider.Request) provider.Result { return provider.Result{Response: empty} }),
 	}, DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-		if _, ok := req.Questions["kind"]; ok {
+		if _, ok := req.Questions["complexity"]; ok {
 			classified++
 			return semanticResult(semanticTaskAnswers()), nil
 		}
@@ -834,7 +1243,7 @@ func TestReviewClassificationExhaustsBudget(t *testing.T) {
 	})
 	r := &Runner{Config: &cfg, Providers: map[string]Executor{"codex": reviewer, "claude": reviewer},
 		DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-			if _, ok := req.Questions["kind"]; !ok {
+			if _, ok := req.Questions["complexity"]; !ok {
 				return decision2.Response{}, errors.New("unexpected decision request")
 			}
 			classified++
@@ -852,21 +1261,6 @@ func TestReviewClassificationExhaustsBudget(t *testing.T) {
 	}
 }
 
-func TestCalibrateSkipsNitFindings(t *testing.T) {
-	cfg := semanticTestConfig()
-	var asked map[string]decision2.Question
-	r := &Runner{DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-		asked = req.Questions
-		return semanticResult(map[string]decision2.Answer{"sev_1": semanticChoice("low", 0.9), "grounded_1": semanticNoul(0.9)}), nil
-	})}
-	findings := []Finding{{ID: "n", Severity: "nit"}, {ID: "l", Severity: "low"}}
-	var out Response
-	got := r.calibrateFindings(context.Background(), &cfg, Request{Prompt: "fix"}, &out, "diff", "nit", findings, 0)
-	if len(asked) != 2 || asked["sev_0"].Type != "" || asked["sev_1"].Type != "choice" || len(got) != 2 {
-		t.Fatalf("questions = %v, findings = %+v", asked, got)
-	}
-}
-
 func TestRouteSnapshotsQuotaAfterSemanticClassification(t *testing.T) {
 	cfg := semanticTestConfig()
 	store := &quota.Store{Path: filepath.Join(t.TempDir(), "quota.json")}
@@ -874,11 +1268,11 @@ func TestRouteSnapshotsQuotaAfterSemanticClassification(t *testing.T) {
 		Config: &cfg,
 		Store:  store,
 		DecisionClient: decisionEvaluatorFunc(func(ctx context.Context, req decision2.Request) (decision2.Response, error) {
-			if _, ok := req.Questions["kind"]; !ok {
+			if _, ok := req.Questions["complexity"]; !ok {
 				return decision2.Response{}, errors.New("unexpected decision request")
 			}
 			// Simulate a concurrent workflow recording a cooldown during the Vertex call.
-			if err := store.Record(ctx, "claude", "claude-sonnet-5-5", quota.RateLimited, "", time.Now()); err != nil {
+			if err := store.Record(ctx, "claude", "claude-sonnet-5-6", quota.RateLimited, "", time.Now()); err != nil {
 				return decision2.Response{}, err
 			}
 			return semanticResult(semanticTaskAnswers()), nil
@@ -908,7 +1302,7 @@ func TestDualSynthesizeCachesTaskWhenClassificationFails(t *testing.T) {
 			"agy":    executorFunc(func(_ context.Context, _ provider.Request) provider.Result { return provider.Result{Response: "synth"} }),
 		},
 		DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-			if _, ok := req.Questions["kind"]; ok {
+			if _, ok := req.Questions["complexity"]; ok {
 				classified++
 				return decision2.Response{}, errors.New("classification failed")
 			}
@@ -1248,7 +1642,7 @@ func TestUnchangedWorkspaceSurvivesDegradedOutputEvaluation(t *testing.T) {
 					}),
 				},
 				DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-					if _, ok := req.Questions["kind"]; ok {
+					if _, ok := req.Questions["complexity"]; ok {
 						return semanticResult(semanticTaskAnswers()), nil
 					}
 					if _, ok := req.Questions["substantive_attempt"]; ok {
@@ -1350,7 +1744,7 @@ func TestUnchangedWorkspaceAfterRolledBackFailover(t *testing.T) {
 					}),
 				},
 				DecisionClient: decisionEvaluatorFunc(func(_ context.Context, req decision2.Request) (decision2.Response, error) {
-					if _, ok := req.Questions["kind"]; ok {
+					if _, ok := req.Questions["complexity"]; ok {
 						return semanticResult(semanticTaskAnswers()), nil
 					}
 					if _, ok := req.Questions["substantive_attempt"]; ok {

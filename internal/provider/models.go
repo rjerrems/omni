@@ -131,12 +131,12 @@ func DefaultModelConfig() ModelConfig {
 				"agy":    "gemini-helium-low",
 			},
 			"balanced": {
-				"claude": "claude-sonnet-5-5",
+				"claude": "claude-sonnet-5-6",
 				"codex":  "gpt-6.2-sol",
 				"agy":    "gemini-helium-medium",
 			},
 			"deep": {
-				"claude": "claude-opus-5-5",
+				"claude": "claude-opus-5-6",
 				"codex":  "gpt-6.3-astra",
 				"agy":    "gemini-4-neon-high",
 			},
@@ -173,14 +173,20 @@ func DefaultModelConfig() ModelConfig {
 				},
 			},
 			"claude": {
-				DefaultModel:    "claude-sonnet-5-5",
+				DefaultModel:    "claude-sonnet-5-6",
 				AllowedPrefixes: []string{"claude-"},
 				Aliases: map[string]string{
-					"sonnet":            "claude-sonnet-5-5",
+					"sonnet":            "claude-sonnet-5-6",
+					"sonnet-5.6":        "claude-sonnet-5-6",
+					"sonnet-5-6":        "claude-sonnet-5-6",
+					"claude-sonnet-5-6": "claude-sonnet-5-6",
+					"opus":              "claude-opus-5-6",
+					"opus-5.6":          "claude-opus-5-6",
+					"opus-5-6":          "claude-opus-5-6",
+					"claude-opus-5-6":   "claude-opus-5-6",
 					"sonnet-5.5":        "claude-sonnet-5-5",
 					"sonnet-5-5":        "claude-sonnet-5-5",
 					"claude-sonnet-5-5": "claude-sonnet-5-5",
-					"opus":              "claude-opus-5-5",
 					"opus-5.5":          "claude-opus-5-5",
 					"opus-5-5":          "claude-opus-5-5",
 					"claude-opus-5-5":   "claude-opus-5-5",
@@ -1270,6 +1276,8 @@ func AutomaticCriticEffort(tier, rawModel, canonicalModel string) string {
 	}
 	cm := strings.ToLower(strings.TrimSpace(canonicalModel))
 	switch {
+	case strings.HasSuffix(cm, "-low"):
+		return "low"
 	case strings.HasSuffix(cm, "-medium"):
 		return "medium"
 	case strings.HasSuffix(cm, "-high"):
@@ -1277,14 +1285,13 @@ func AutomaticCriticEffort(tier, rawModel, canonicalModel string) string {
 	case strings.HasSuffix(cm, "-xhigh"):
 		return "xhigh"
 	case strings.Contains(cm, "opus") || strings.Contains(cm, "astra") || strings.Contains(cm, "carbon") || strings.Contains(cm, "neon"):
-		if strings.HasSuffix(cm, "-low") {
-			return "low"
-		}
 		return "high"
 	case rm == "" && strings.EqualFold(strings.TrimSpace(tier), "deep"):
 		return "high"
-	default:
+	case strings.EqualFold(strings.TrimSpace(tier), "fast"):
 		return "low"
+	default:
+		return "medium"
 	}
 }
 

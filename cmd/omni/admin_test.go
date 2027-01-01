@@ -623,7 +623,7 @@ func TestModelsSyncWritesOnlyOverrides(t *testing.T) {
 						"allowed_models":[],
 						"allowed_prefixes":[],
 						"role_tiers":{"critic":{"balanced":"claude-opus-5-5"}},
-						"aliases":{"sonnet":"claude-sonnet-5-5","custom-opus":"claude-opus-5-5"}
+						"aliases":{"sonnet":"claude-sonnet-5-6","custom-opus":"claude-opus-5-5"}
 					},
 					"codex": {"default_model":"gpt-6.2-sol"}
 				},
@@ -1127,6 +1127,55 @@ echo "disabled-cli 0.0.1"`)
 	}
 	if _, err := os.Stat(probeMarker); !os.IsNotExist(err) {
 		t.Fatalf("disabled provider binary was probed (marker %s exists, err=%v)", probeMarker, err)
+	}
+}
+
+func TestStatusDoesNotExecuteUnknownProvider(t *testing.T) {
+	for _, tc := range []struct{ name, provider string }{
+		{"relative path", "tools/helper"},
+		{"bare name on PATH", "helper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			toolsDir := filepath.Join(dir, "tools")
+			if err := os.Mkdir(toolsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(dir, "probed")
+			writeFakeCLI(t, toolsDir, "helper", `echo probed > "`+marker+`"`)
+			modelsPath := filepath.Join(dir, "models.json")
+			cfg := provider.DefaultModelConfig()
+			cfg.Providers = []string{tc.provider}
+			data, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(modelsPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// A relative name survives provider-name lowercasing of temp paths.
+			t.Chdir(dir)
+			t.Setenv("PATH", toolsDir)
+
+			var stdout, stderr bytes.Buffer
+			code := runMain(context.Background(), []string{"status", "--models-file", modelsPath, "--quota-file", filepath.Join(dir, "quota.json")}, strings.NewReader(""), &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("status exit = %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+			}
+			var report struct {
+				CLIs map[string]CLIStatus `json:"clis"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			want := CLIStatus{Hint: `unknown provider CLI "` + tc.provider + `"`}
+			if got := report.CLIs[tc.provider]; got != want {
+				t.Errorf("status = %+v, want %+v", got, want)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("unknown provider was executed (stat err=%v)", err)
+			}
+		})
 	}
 }
 
